@@ -1,5 +1,5 @@
 const { PackDao } = require('../dao/packDao');
-const { CreateEmbed } = require('./messageHelper');
+const { CreateEmbed, HasRequiredPermissions } = require('./messageHelper');
 const { COLORS } = require('../constants')
 const { CardDao } = require('../dao/cardDao');
 const { BuildCardImagePath, GetPrintingByArtificialId } = require('./cardHelper');
@@ -44,15 +44,16 @@ const cardOfTheDay = exports.cardOfTheDay = async function(guild, channels, role
 
             if (channel) {
                 let permissions = guild.members.me.permissionsIn(channelId);
+                let permissionCheck = HasRequiredPermissions(guild, channel, { requireAttachFiles: false });
 
-                if (permissions.has(PermissionsBitField.Flags.ViewChannel) && permissions.has(PermissionsBitField.Flags.SendMessages) && permissions.has(PermissionsBitField.Flags.ManageMessages)) {
+                if (permissionCheck?.authorized) {
                     let ping = `It's time for the **Card of the Day**!`;
 
                     if (role) {
                         ping = ping.replace('\*\*Card of the Day\*\*', `<@&${role}>`);
                     }
 
-                    if (permissions.has(PermissionsBitField.Flags.CreatePublicThreads)) {
+                    if (permissions.has(PermissionsBitField.Flags.CreatePublicThreads) && permissions.has(PermissionsBitField.Flags.SendMessagesInThreads)) {
                         channel.send({
                             embeds: [baseEmbed]
                         })
