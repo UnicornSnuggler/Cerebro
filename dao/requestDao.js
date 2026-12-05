@@ -1,4 +1,4 @@
-const { v4 } = require('uuid');
+const { randomUUID } = require('crypto');
 const { RequestEntity } = require('../models/requestEntity');
 const { CreateDocumentStore, DeriveDatabase } = require('../utilities/documentStoreHelper');
 
@@ -90,7 +90,7 @@ class RequestDao {
     
     static async StoreRequestEntity(requestEntity) {
         const session = this.store.openSession();
-        let id = v4();
+        let id = randomUUID();
 
         await session.store(requestEntity, id);
         await session.saveChanges();

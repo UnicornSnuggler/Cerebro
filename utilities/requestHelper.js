@@ -216,15 +216,18 @@ const TrashRequest = async function(context, request, newFlag, inputConfirmation
         const buttonCollector = message.createMessageComponentCollector({ componentType: ComponentType.Button, time: PROMPT_TIMEOUT * MINUTE_MILLIS });
 
         if (!inputConfirmation) {
-            messageCollector = context.channel.createMessageCollector({ time: PROMPT_TIMEOUT * MINUTE_MILLIS });
+            let userId = GetUserIdFromContext(context);
+
+            messageCollector = context.channel.createMessageCollector({
+                filter: m => m.author.id === userId && m.content.trim().length > 0,
+                max: 1,
+                time: PROMPT_TIMEOUT * MINUTE_MILLIS
+            });
 
             messageCollector.on('collect', i => {
-                let userId = GetUserIdFromContext(context);
-
-                if (i.author.id === userId) {
-                    buttonCollector.stop(null);
-                    TrashRequest(context, request, newFlag, i.content);
-                }
+                messageCollector.stop('collected');
+                buttonCollector.stop(null);
+                TrashRequest(context, request, newFlag, i.content);
             });
         }
 
@@ -263,6 +266,10 @@ const TrashRequest = async function(context, request, newFlag, inputConfirmation
         });
 
         buttonCollector.on('end', async (i, notification) => {
+            if (messageCollector && !messageCollector.ended) {
+                messageCollector.stop('ended');
+            }
+
             await RemoveComponents(message, null);
 
             if (notification) {
@@ -272,10 +279,6 @@ const TrashRequest = async function(context, request, newFlag, inputConfirmation
                 context.followUp({
                     embeds: [embed]
                 });
-            }
-
-            if (messageCollector) {
-                messageCollector.stop();
             }
         });
     });
@@ -342,7 +345,7 @@ const ProcessRequest = exports.ProcessRequest = async function(context, requestE
             return;
         }
 
-        if ([QUESTION_TYPES.yesNoContinue, QUESTION_TYPES.yesNoFailure].includes(type) || (type === QUESTION_TYPES.userInput && inputConfirmation)) {
+        if ([QUESTION_TYPES.yesNoContinue, QUESTION_TYPES.yesNoFailure].includes(type) || (type === QUESTION_TYPES.userInput && inputConfirmation !== null)) {
             buttonRow.addComponents(new ButtonBuilder()
                 .setCustomId('yes')
                 .setLabel(`Yes`)
@@ -359,7 +362,7 @@ const ProcessRequest = exports.ProcessRequest = async function(context, requestE
             .setLabel('Cancel')
             .setStyle(ButtonStyle.Danger));
 
-        let prompt = type === QUESTION_TYPES.userInput && inputConfirmation ? `Your input is as follows:\n\n${QuoteText(inputConfirmation)}\n\nIs this what you want to submit?` : currentQuestion.question;
+        let prompt = type === QUESTION_TYPES.userInput && inputConfirmation !== null ? `Your input is as follows:\n\n${QuoteText(inputConfirmation)}\n\nIs this what you want to submit?` : currentQuestion.question;
 
         let embed = CreateEmbed(prompt, COLORS.Basic);
 
@@ -375,10 +378,15 @@ const ProcessRequest = exports.ProcessRequest = async function(context, requestE
 
             const buttonCollector = message.createMessageComponentCollector({ componentType: ComponentType.Button, time: PROMPT_TIMEOUT * MINUTE_MILLIS });
 
-            if (type === QUESTION_TYPES.userInput && !inputConfirmation) {
-                messageCollector = dmChannel.createMessageCollector({ time: PROMPT_TIMEOUT * MINUTE_MILLIS });
+            if (type === QUESTION_TYPES.userInput && inputConfirmation === null) {
+                messageCollector = dmChannel.createMessageCollector({
+                    filter: m => m.author.id === user.id && m.content.trim().length > 0,
+                    max: 1,
+                    time: PROMPT_TIMEOUT * MINUTE_MILLIS
+                });
 
                 messageCollector.on('collect', i => {
+                    messageCollector.stop('collected');
                     buttonCollector.stop(null);
                     ProcessRequest(context, requestEntity, dmChannel, user, questionSet, currentQuestionId, i.content);
                 });
@@ -436,6 +444,10 @@ const ProcessRequest = exports.ProcessRequest = async function(context, requestE
             });
 
             buttonCollector.on('end', async (i, notification) => {
+                if (messageCollector && !messageCollector.ended) {
+                    messageCollector.stop('ended');
+                }
+
                 await RemoveComponents(message, null);
 
                 if (notification) {
@@ -445,10 +457,6 @@ const ProcessRequest = exports.ProcessRequest = async function(context, requestE
                     dmChannel.send({
                         embeds: [embed]
                     });
-                }
-
-                if (messageCollector) {
-                    messageCollector.stop();
                 }
             });
         });
