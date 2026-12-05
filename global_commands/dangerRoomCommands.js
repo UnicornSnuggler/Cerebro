@@ -1,4 +1,4 @@
-const { SlashCommandBuilder, spoiler } = require('discord.js');
+const { SlashCommandBuilder } = require('discord.js');
 const { COLORS, MASOCHIST, WIZARD, ACOLYTE, MOJOMANIA } = require('../constants');
 const { ConfigurationDao } = require('../dao/configurationDao');
 const { PackDao } = require('../dao/packDao');
