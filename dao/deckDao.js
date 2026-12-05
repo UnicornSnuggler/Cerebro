@@ -1,21 +1,17 @@
 const { ObjectId } = require('mongodb/lib/bson');
-const { ALL, OFFICIAL } = require('../constants');
 const { DeckEntity } = require('../models/deckEntity');
-const { CreateDocumentStore, DeriveDatabase } = require('../utilities/documentStoreHelper');
-const { MongoClient } = require('mongodb');
+const { GetMongoCollection } = require('../utilities/mongoHelper');
 
 class DeckDao {
     constructor() { }
-
-    static mongoClient = new MongoClient(process.env.mongoConnectionString);
 
     static async DeleteDeck(id) {
         let result = null;
         
         try {
-            await this.mongoClient.connect();
+            const collection = await GetMongoCollection(DeckEntity.DATABASE, DeckEntity.COLLECTION);
 
-            result = await this.mongoClient.db(DeckEntity.DATABASE).collection(DeckEntity.COLLECTION).deleteOne({ _id: new ObjectId(id) });
+            result = await collection.deleteOne({ _id: new ObjectId(id) });
         }
         catch (e) {
             if (e.name != 'MongoServerError') {
@@ -25,9 +21,6 @@ class DeckDao {
                 result = e;
             }
         }
-        finally {
-            await this.mongoClient.close();
-        }
 
         return result;
     }
@@ -36,15 +29,12 @@ class DeckDao {
         let result = null;
         
         try {
-            await this.mongoClient.connect();
+            const collection = await GetMongoCollection(DeckEntity.DATABASE, DeckEntity.COLLECTION);
 
-            result = await this.mongoClient.db(DeckEntity.DATABASE).collection(DeckEntity.COLLECTION).find({}).toArray();
+            result = await collection.find({}).toArray();
         }
         catch (e) {
             console.error(`An error occurred while retrieving all decks!\n${e}`);
-        }
-        finally {
-            await this.mongoClient.close();
         }
 
         return result;
@@ -54,7 +44,7 @@ class DeckDao {
         let result = null;
         
         try {
-            await this.mongoClient.connect();
+            const collection = await GetMongoCollection(DeckEntity.DATABASE, DeckEntity.COLLECTION);
 
             let query = {};
             
@@ -82,13 +72,10 @@ class DeckDao {
                 query.title = filters.title;
             }
 
-            result = await this.mongoClient.db(DeckEntity.DATABASE).collection(DeckEntity.COLLECTION).find(query, {}).toArray();
+            result = await collection.find(query, {}).toArray();
         }
         catch (e) {
             console.error(`An error occurred while retrieving a deck with filters!\n${e}`);
-        }
-        finally {
-            await this.mongoClient.close();
         }
 
         return result;
@@ -98,9 +85,9 @@ class DeckDao {
         let result = null;
         
         try {
-            await this.mongoClient.connect();
+            const collection = await GetMongoCollection(DeckEntity.DATABASE, DeckEntity.COLLECTION);
 
-            result = await this.mongoClient.db(DeckEntity.DATABASE).collection(DeckEntity.COLLECTION).insertOne(deck);
+            result = await collection.insertOne(deck);
         }
         catch (e) {
             if (e.name != 'MongoServerError') {
@@ -110,9 +97,6 @@ class DeckDao {
                 result = e;
             }
         }
-        finally {
-            await this.mongoClient.close();
-        }
 
         return result;
     }
@@ -121,9 +105,9 @@ class DeckDao {
         let result = null;
         
         try {
-            await this.mongoClient.connect();
+            const collection = await GetMongoCollection(DeckEntity.DATABASE, DeckEntity.COLLECTION);
 
-            result = await this.mongoClient.db(DeckEntity.DATABASE).collection(DeckEntity.COLLECTION).updateOne({ _id: new ObjectId(id) }, { $set: deck }, {});
+            result = await collection.updateOne({ _id: new ObjectId(id) }, { $set: deck }, {});
         }
         catch (e) {
             if (e.name != 'MongoServerError') {
@@ -132,9 +116,6 @@ class DeckDao {
             else {
                 result = e;
             }
-        }
-        finally {
-            await this.mongoClient.close();
         }
 
         return result;

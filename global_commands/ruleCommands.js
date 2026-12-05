@@ -1,11 +1,10 @@
-const { ActionRowBuilder, StringSelectMenuBuilder, SlashCommandBuilder, ComponentType } = require('discord.js');
+const { StringSelectMenuBuilder, SlashCommandBuilder } = require('discord.js');
 const { RuleDao } = require('../dao/ruleDao');
 const { LogCommand, LogRuleResult } = require('../utilities/logHelper');
-const { CreateEmbed, RemoveComponents, SendContentAsEmbed, SendMessageWithOptions, Authorized } = require('../utilities/messageHelper');
-const { BuildEmbed, BuildTemporaryApologyEmbed } = require('../utilities/ruleHelper');
-const { SYMBOLS, INTERACT_APOLOGY, LOAD_APOLOGY, SELECT_TIMEOUT, TIMEOUT_APOLOGY, SECOND_MILLIS } = require('../constants');
+const { SendContentAsEmbed, SendMessageWithOptions, Authorized, BuildSelectionPrompt, PromptSelection } = require('../utilities/messageHelper');
+const { BuildEmbed } = require('../utilities/ruleHelper');
+const { SYMBOLS, TIMEOUT_APOLOGY } = require('../constants');
 const { ReportError } = require('../utilities/errorHelper');
-const { GetUserIdFromContext } = require('../utilities/userHelper');
 
 const SelectBox = async function(context, rules) {
     try {
@@ -13,16 +12,10 @@ const SelectBox = async function(context, rules) {
             .setCustomId('selector')
             .setPlaceholder('No rule selected...');
 
-        let prompt = `${rules.length} results were found for the given query!`;
+        let prompt = BuildSelectionPrompt(rules.length, ' Only the top 25 results could be shown below.');
+        let items = rules.slice(0, 25);
 
-        if (rules.length > 25) {
-            rules = rules.slice(0, 25);
-            prompt += ' Only the top 25 results could be shown below.';
-        }
-
-        prompt += '\n\nPlease select from the following...';
-        
-        for (let rule of rules) {
+        for (let rule of items) {
             let emoji = undefined;
             let emojiMatch = rule.Title.match(/ \((\{[a-z]\})\)/i);
 
@@ -35,7 +28,7 @@ const SelectBox = async function(context, rules) {
                 title = title.replace(emojiMatch[0], '');
                 if (description) description = description.replace(emojiMatch[0], '');
             }
-            
+
             selector.addOptions([{
                 description: description ? `${description.substring(0, 50)}...` : undefined,
                 emoji: emoji,
@@ -44,45 +37,26 @@ const SelectBox = async function(context, rules) {
             }]);
         }
 
-        let components = new ActionRowBuilder().addComponents(selector);
+        await PromptSelection({
+            context,
+            prompt,
+            selectMenu: selector,
+            timeoutMessage: TIMEOUT_APOLOGY,
+            onInteract: async (i, collector) => {
+                let rule = items.find(x => x.Id === i.values[0]);
 
-        promise = SendContentAsEmbed(context, prompt, [components]);
-        
-        promise.then((message) => {
-            const collector = message.createMessageComponentCollector({ componentType: ComponentType.StringSelect, time: SELECT_TIMEOUT * SECOND_MILLIS });
+                LogRuleResult(i, rule).catch(console.error);
 
-            collector.on('collect', async i => {
-                let userId = GetUserIdFromContext(context);
+                collector.stop('selection');
 
-                if (i.user.id === userId) {
-                    let rule = rules.find(x => x.Id === i.values[0]);
-
-                    new Promise(() => LogRuleResult(i, rule));
-        
-                    collector.stop('selection');
-        
-                    i.deferUpdate()
-                        .then(() => {
-                            let embed = BuildEmbed(rule);
-            
-                            let messageOptions = {
-                                components: [],
-                                embeds: [embed]
-                            };
-            
-                            message.edit(messageOptions);
-                        });
-                }
-                else i.reply({embeds: [CreateEmbed(INTERACT_APOLOGY)], ephemeral: true})
-            });
-
-            collector.on('end', async (i, reason) => {
-                let content = TIMEOUT_APOLOGY;
-
-                if (reason === 'selection') content = LOAD_APOLOGY;
-                
-                await new Promise(() => RemoveComponents(message, content));
-            });
+                await i.update({
+                    allowedMentions: {
+                        repliedUser: false
+                    },
+                    components: [],
+                    embeds: [BuildEmbed(rule)]
+                });
+            }
         });
     }
     catch (e) {
@@ -117,7 +91,7 @@ module.exports = {
             let titleOption = context.options.getString('title');
             let command = `/rule`;
 
-            new Promise(() => LogCommand(context, command, null));
+            LogCommand(context, command, null).catch(console.error);
 
             let results = await RuleDao.RetrieveByTerm(titleOption, origin);
 
@@ -125,7 +99,7 @@ module.exports = {
             else if (results.length === 1) {
                 let rule = results[0];
 
-                new Promise(() => LogRuleResult(context, rule));
+                LogRuleResult(context, rule).catch(console.error);
 
                 SendMessageWithOptions(context, { embeds: [BuildEmbed(rule)] });
             }

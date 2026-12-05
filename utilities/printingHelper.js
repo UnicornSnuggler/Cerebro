@@ -3,17 +3,19 @@ const { SetDao } = require('../dao/setDao');
 
 exports.Summary = function(printing, spoilerFree = false) {
     let pack = printing.PackId ? PackDao.PACKS.find(x => x.Id === printing.PackId) : null;
-    let set = SetDao.SETS.find(x => x.Id === printing.SetId);
+    let set = printing.SetId ? SetDao.SETS.find(x => x.Id === printing.SetId) : null;
 
-    if (!spoilerFree && pack.SpoilerTag) return "[Redacted]";
+    if (!spoilerFree && pack?.SpoilerTag) return "[Redacted]";
 
-    let summary = `${pack.Name} #${printing.PackNumber}`;
+    let parts = [];
 
-    if (set) {
-        summary += `, ${set.Name}`;
-
-        if (printing.SetNumber) summary += ` #${printing.SetNumber}`;
+    if (pack) {
+        parts.push(printing.PackNumber ? `${pack.Name} #${printing.PackNumber}` : pack.Name);
     }
 
-    return summary;
+    if (set) {
+        parts.push(printing.SetNumber ? `${set.Name} #${printing.SetNumber}` : set.Name);
+    }
+
+    return parts.join(', ');
 }

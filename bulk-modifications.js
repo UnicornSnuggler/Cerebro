@@ -28,7 +28,7 @@ async function execute() {
     
     let count = 0;
 
-    for (rule of ruleEntities) {
+    for (let rule of ruleEntities) {
         if (!rule.Queries || rule.Queries == null) {
             rule.Queries = 0;
             count++;

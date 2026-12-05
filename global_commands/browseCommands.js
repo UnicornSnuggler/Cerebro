@@ -1,14 +1,13 @@
-const { ActionRowBuilder, StringSelectMenuBuilder, SlashCommandBuilder, ComponentType } = require('discord.js');
+const { StringSelectMenuBuilder, SlashCommandBuilder } = require('discord.js');
 const { AuthorDao } = require('../dao/authorDao');
 const { CardDao } = require('../dao/cardDao');
 const { PackDao } = require('../dao/packDao');
 const { SetDao } = require('../dao/setDao');
 const { Imbibe } = require('../utilities/cardHelper');
 const { LogCommand, LogCollectionResult } = require('../utilities/logHelper');
-const { CreateEmbed, RemoveComponents, SendContentAsEmbed, Authorized } = require('../utilities/messageHelper');
-const { LOAD_APOLOGY, INTERACT_APOLOGY, SELECT_TIMEOUT, SECOND_MILLIS, DEFAULT_ART_TOGGLE } = require('../constants');
+const { SendContentAsEmbed, Authorized, UpdateInteractionWithLoading, BuildSelectionPrompt, PromptSelection } = require('../utilities/messageHelper');
+const { DEFAULT_ART_TOGGLE } = require('../constants');
 const { ReportError } = require('../utilities/errorHelper');
-const { GetUserIdFromContext } = require('../utilities/userHelper');
 
 const SelectBox = async function(context, collectionEntities, type) {
     try {
@@ -16,16 +15,10 @@ const SelectBox = async function(context, collectionEntities, type) {
             .setCustomId('selector')
             .setPlaceholder(`No ${type} selected...`);
 
-        let prompt = `${collectionEntities.length} results were found for the given query!`;
+        let prompt = BuildSelectionPrompt(collectionEntities.length);
+        let items = collectionEntities.slice(0, 25);
 
-        if (collectionEntities.length > 25) {
-            collectionEntities = collectionEntities.slice(0, 25);
-            prompt += ' Only the top 25 results could be shown.';
-        }
-
-        prompt += '\n\nPlease select from the following...';
-        
-        for (let collectionEntity of collectionEntities) {
+        for (let collectionEntity of items) {
             let author = AuthorDao.AUTHORS.find(x => x.Id === collectionEntity.AuthorId);
             let description = `${collectionEntity.Type}${!collectionEntity.Official ? ` by ${author.Name}` : ''}`;
 
@@ -36,38 +29,17 @@ const SelectBox = async function(context, collectionEntities, type) {
             }]);
         }
 
-        let components = new ActionRowBuilder().addComponents(selector);
+        await PromptSelection({
+            context,
+            prompt,
+            selectMenu: selector,
+            onInteract: async (i, collector, message) => {
+                let collectionEntity = items.find(x => x.Id === i.values[0]);
 
-        let promise = SendContentAsEmbed(context, prompt, [components]);
-        
-        promise.then((message) => {
-            let collector = message.createMessageComponentCollector({ componentType: ComponentType.StringSelect, time: SELECT_TIMEOUT * SECOND_MILLIS });
-
-            collector.on('collect', async i => {
-                let userId = GetUserIdFromContext(context);
-
-                if (i.user.id === userId) {
-                    let collectionEntity = collectionEntities.find(x => x.Id === i.values[0]);
-
-                    collector.stop('selection');
-
-                    i.deferUpdate()
-                    .then(() => {
-                        QueueCollectionResult(context, collectionEntity, type, message);
-                    });
-                }
-                else {
-                    i.reply({embeds: [CreateEmbed(INTERACT_APOLOGY)], ephemeral: true})
-                }
-            });
-
-            collector.on('end', async (i, reason) => {
-                let content = 'The timeout was reached...';
-
-                if (reason === 'selection') content = LOAD_APOLOGY;
-                
-                await new Promise(() => RemoveComponents(message, content));
-            });
+                collector.stop('selection');
+                await UpdateInteractionWithLoading(i);
+                QueueCollectionResult(context, collectionEntity, type, message);
+            }
         });
     }
     catch (e) {
@@ -77,7 +49,7 @@ const SelectBox = async function(context, collectionEntities, type) {
 
 const QueueCollectionResult = async function(context, collectionEntity, type, message = null) {
     try {
-        new Promise(() => LogCollectionResult(context, collectionEntity, type));
+        LogCollectionResult(context, collectionEntity, type).catch(console.error);
 
         type = type.charAt(0).toUpperCase() + type.slice(1);
         let collection = await CardDao.RetrieveByCollection(collectionEntity, type);
@@ -136,7 +108,7 @@ module.exports = {
 
             let query = context.options.getString('name');
 
-            new Promise(() => LogCommand(context, command, query));
+            LogCommand(context, command, query).catch(console.error);
 
             let official = subCommandGroup === 'official';
             

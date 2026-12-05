@@ -1,5 +1,5 @@
 require('dotenv').config()
-const { Client, Collection, GatewayIntentBits, Partials, ActionRowBuilder, ButtonBuilder, ButtonStyle, inlineCode, ComponentType } = require('discord.js');
+const { Client, Collection, GatewayIntentBits, Partials, ButtonBuilder, ButtonStyle, inlineCode, ComponentType } = require('discord.js');
 const { AuthorDao } = require('./dao/authorDao');
 const { FormattingDao } = require('./dao/formattingDao');
 const { GroupDao } = require('./dao/groupDao');
@@ -7,8 +7,8 @@ const { PackDao } = require('./dao/packDao');
 const { RuleDao } = require('./dao/ruleDao');
 const { SetDao } = require('./dao/setDao');
 const { ArtificialInteraction } = require('./models/artificialInteraction');
-const { SendContentAsEmbed, CreateEmbed, RemoveComponents } = require('./utilities/messageHelper');
-const { DAY_MILLIS, SECOND_MILLIS, INTERACT_TIMEOUT, LOAD_APOLOGY, INTERACT_APOLOGY } = require('./constants')
+const { SendContentAsEmbed, BuildSelectionPrompt, PromptSelection } = require('./utilities/messageHelper');
+const { DAY_MILLIS, SECOND_MILLIS, INTERACT_TIMEOUT, LOAD_APOLOGY } = require('./constants')
 const fs = require('fs');
 const { cardOfTheDayLoop } = require('./utilities/cardOfTheDayHelper');
 const { ConfigurationDao } = require('./dao/configurationDao');
@@ -17,10 +17,13 @@ const { ReportError } = require('./utilities/errorHelper');
 const { QueueCompiledResult, CreateSelectBox } = require('./utilities/cardHelper');
 const { LogCardResult, LogCommand } = require('./utilities/logHelper');
 const { ArtistDao } = require('./dao/artistDao');
-const { GetUserIdFromContext } = require('./utilities/userHelper');
 const { deckOfTheWeekLoop } = require('./utilities/deckOfTheWeekHelper');
 
-const client = new Client({ intents: [GatewayIntentBits.DirectMessages, GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.GuildMessagePolls, GatewayIntentBits.MessageContent], partials: [Partials.Channel] });
+const client = new Client({
+    allowedMentions: { repliedUser: false },
+    intents: [GatewayIntentBits.DirectMessages, GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.GuildMessagePolls, GatewayIntentBits.MessageContent],
+    partials: [Partials.Channel]
+});
 
 client.commands = new Collection();
 const globalCommandFiles = fs.readdirSync('./global_commands').filter(file => file.endsWith('.js'));
@@ -82,11 +85,11 @@ client.on('ready', async () => {
     }, millisUntilMonday());
 });
 
-client.on('messageCreate', context => {
+client.on('messageCreate', async context => {
     if (context.author.bot) return;
 
     if (context.mentions.users.find(x => x === client.user)) {
-        context.react('💕');
+        context.react('💕').catch(() => {});
     }
 
     let queries = [];
@@ -106,7 +109,7 @@ client.on('messageCreate', context => {
         PromptForConsolidation(context, queries);
     }
     else {
-        HandleCardQueries(context, queries);
+        await HandleCardQueries(context, queries);
     }
 
     let officialRuleMatches = context.content.match(/\(\(.+?\)\)/gi);
@@ -118,18 +121,18 @@ client.on('messageCreate', context => {
             context.options = new ArtificialInteraction(true, match.replace(/[()]/gmi, ''));
 
             try {
-                command.execute(context);
+                await command.execute(context);
             }
             catch (error) {
                 console.error(error);
                 
-                SendContentAsEmbed(context, 'There was an error while executing this command!', true);
+                SendContentAsEmbed(context, 'There was an error while executing this command!', null, true);
             }
         }
     }
 });
 
-client.on('interactionCreate', interaction => {
+client.on('interactionCreate', async interaction => {
     if (!interaction.isCommand()) return;
 
     const command = client.commands.get(interaction.commandName);
@@ -137,70 +140,52 @@ client.on('interactionCreate', interaction => {
     if (!command) return;
 
     try {
-        command.execute(interaction);
+        await command.execute(interaction);
     }
     catch (error) {
         console.error(error);
 
-        SendContentAsEmbed(interaction, 'There was an error while executing this command!', true);
+        SendContentAsEmbed(interaction, 'There was an error while executing this command!', null, true);
     }
 });
 
 const PromptForConsolidation = async function(context, matches) {
-    let components = new ActionRowBuilder()
-        .addComponents(new ButtonBuilder()
+    let buttons = [
+        new ButtonBuilder()
             .setCustomId('separate')
             .setLabel('Separate')
-            .setStyle(ButtonStyle.Primary))
-        .addComponents(new ButtonBuilder()
+            .setStyle(ButtonStyle.Primary),
+        new ButtonBuilder()
             .setCustomId('together')
             .setLabel('Together')
-            .setStyle(ButtonStyle.Primary))
-        .addComponents(new ButtonBuilder()
+            .setStyle(ButtonStyle.Primary),
+        new ButtonBuilder()
             .setCustomId('cancel')
             .setLabel('Cancel')
-            .setStyle(ButtonStyle.Danger));
+            .setStyle(ButtonStyle.Danger)
+    ];
 
-    let promise = SendContentAsEmbed(context, 'Multiple queries were detected! Would you like the results to be displayed separately or together?', [components]);
+    await PromptSelection({
+        context,
+        prompt: 'Multiple queries were detected! Would you like the results to be displayed separately or together?',
+        buttons,
+        timeoutSeconds: INTERACT_TIMEOUT,
+        deleteOnSelect: true,
+        onInteract: async (i, collector) => {
+            await i.deferUpdate().catch(() => {});
 
-    promise.then((message) => {
-        let collector = message.createMessageComponentCollector({ time: INTERACT_TIMEOUT * SECOND_MILLIS });
-
-        collector.on('collect', async i => {
-            let userId = GetUserIdFromContext(context);
-
-            if (i.user.id === userId) {
-                if (i.customId === 'separate') {
-                    await collector.stop('selection');
-
-                    HandleCardQueries(context, matches);
-                }
-                if (i.customId === 'together') {
-                    await collector.stop('selection');
-
-                    HandleBatchQuery(context, matches);
-                }
-                else {
-                    await collector.stop('cancel');
-                }
+            if (i.customId === 'separate') {
+                collector.stop('selection');
+                HandleCardQueries(context, matches);
+            }
+            else if (i.customId === 'together') {
+                collector.stop('selection');
+                HandleBatchQuery(context, matches);
             }
             else {
-                i.reply({embeds: [CreateEmbed(INTERACT_APOLOGY)], ephemeral: true})
+                collector.stop('cancel');
             }
-        });
-
-        collector.on('end', async (i, reason) => {
-            let content;
-
-            if (reason === 'selection') {
-                message.delete();
-                return;
-            }
-            else if (reason === 'cancel') content = 'Selection was canceled...';
-            else content = 'The timeout was reached...';
-            
-            await new Promise(() => RemoveComponents(message, content));
-        });
+        }
     });
 }
 
@@ -211,18 +196,18 @@ const HandleCardQueries = async function(context, queries) {
         context.options = new ArtificialInteraction(query.official, query.match);
 
         try {
-            command.execute(context);
+            await command.execute(context);
         }
         catch (error) {
             console.error(error);
             
-            SendContentAsEmbed(context, 'There was an error while executing this command!', true);
+            SendContentAsEmbed(context, 'There was an error while executing this command!', null, true);
         }
     }
 }
 
 const HandleBatchQuery = async function(context, queries) {
-    new Promise(() => LogCommand(context, "/batch", null));
+    LogCommand(context, "/batch", null).catch(console.error);
 
     let cards = [];
     let missing = [];
@@ -238,10 +223,13 @@ const HandleBatchQuery = async function(context, queries) {
         }
     }
 
-    if (cards) {
+    if (cards.length > 0) {
         let message = await SendContentAsEmbed(context, LOAD_APOLOGY);
 
         QueueCompiledResult(context, cards, message, missing.length ? missing : null);
+    }
+    else if (missing.length > 0) {
+        SendContentAsEmbed(context, 'No results were found for the given queries...');
     }
 }
 
@@ -256,7 +244,7 @@ const ExecuteCardQuery = async function(context, query, official = true) {
 
     if (!results || results.length === 0) return null;
     else if (results.length === 1) {
-        new Promise(() => LogCardResult(context, results[0]));
+        LogCardResult(context, results[0]).catch(console.error);
 
         return results;
     }
@@ -269,70 +257,51 @@ const ExecuteCardQuery = async function(context, query, official = true) {
 
 const SelectBox = async function(context, cards) {
     try {
-        let prompt = `${cards.length} results were found for the given query!`;
-        let items = cards;
-
-        if (cards.length > 25) {
-            items = cards.slice(0, 25);
-            prompt += ' Only the top 25 results could be shown.';
-        }
-
-        prompt += '\n\nPlease select from the following...';
-
+        let items = cards.slice(0, 25);
+        let prompt = BuildSelectionPrompt(cards.length);
         let selector = CreateSelectBox(items);
-
-        let selectMenuRow = new ActionRowBuilder().addComponents(selector);
-        let buttonRow = new ActionRowBuilder()
-            .addComponents(new ButtonBuilder()
+        let buttons = [
+            new ButtonBuilder()
                 .setCustomId('showAll')
                 .setLabel('Show All')
-                .setStyle(ButtonStyle.Primary))
-            .addComponents(new ButtonBuilder()
+                .setStyle(ButtonStyle.Primary),
+            new ButtonBuilder()
                 .setCustomId('cancel')
                 .setLabel('Cancel Selection')
-                .setStyle(ButtonStyle.Danger));
+                .setStyle(ButtonStyle.Danger)
+        ];
 
-        let message = await SendContentAsEmbed(context, prompt, [selectMenuRow, buttonRow]);        
-        let choice = null;
-        let escape = false;
+        return await PromptSelection({
+            context,
+            prompt,
+            selectMenu: selector,
+            buttons,
+            timeoutSeconds: INTERACT_TIMEOUT,
+            deleteOnSelect: true,
+            deleteOnEnd: true,
+            onInteract: async (i, collector) => {
+                await i.deferUpdate().catch(() => {});
 
-        while (choice === null && !escape) {
-            await message.awaitMessageComponent({ time: INTERACT_TIMEOUT * SECOND_MILLIS })
-                .then(i => {
-                    let userId = GetUserIdFromContext(context);
-            
-                    if (i.user.id === userId) {
-                        if (i.componentType === ComponentType.Button) {
-                            if (i.customId === 'showAll') {
-                                choice = cards;
-                            }
-                            else {
-                                escape = true;
-                            }
-                        }
-                        else {
-                            let card = items.find(x => x.Id === i.values[0]);
-            
-                            new Promise(() => LogCardResult(context, card));
-                            
-                            choice = [card];
-                        }
+                if (i.componentType === ComponentType.Button) {
+                    if (i.customId === 'showAll') {
+                        collector.stop('selection');
+                        return cards;
                     }
-                    else {
-                        i.reply({embeds: [CreateEmbed(INTERACT_APOLOGY)], ephemeral: true});
-                    }
-                })
-                .catch(i => {
-                    escape = true;
-                });
-        }
 
-        message.delete();
+                    collector.stop('cancel');
+                    return null;
+                }
 
-        return choice;
+                let card = items.find(x => x.Id === i.values[0]);
+                LogCardResult(context, card).catch(console.error);
+                collector.stop('selection');
+                return [card];
+            }
+        });
     }
     catch (e) {
         ReportError(context, e);
+        return null;
     }
 }
 

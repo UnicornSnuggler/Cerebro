@@ -1,13 +1,9 @@
 const { ObjectId } = require('mongodb/lib/bson');
-const { ALL, OFFICIAL } = require('../constants');
 const { UserEntity } = require('../models/userEntity');
-const { CreateDocumentStore, DeriveDatabase } = require('../utilities/documentStoreHelper');
-const { MongoClient } = require('mongodb');
+const { GetMongoCollection } = require('../utilities/mongoHelper');
 
 class UserDao {
     constructor() { }
-
-    static mongoClient = new MongoClient(process.env.mongoConnectionString);
 
     static limitedProjection = { projection: { username: 1, created: 1, updated: 1 } };
 
@@ -15,9 +11,9 @@ class UserDao {
         let result = null;
         
         try {
-            await this.mongoClient.connect();
+            const collection = await GetMongoCollection(UserEntity.DATABASE, UserEntity.COLLECTION);
 
-            result = await this.mongoClient.db(UserEntity.DATABASE).collection(UserEntity.COLLECTION).deleteOne({ _id: new ObjectId(id) });
+            result = await collection.deleteOne({ _id: new ObjectId(id) });
         }
         catch (e) {
             if (e.name != 'MongoServerError') {
@@ -27,9 +23,6 @@ class UserDao {
                 result = e;
             }
         }
-        finally {
-            await this.mongoClient.close();
-        }
 
         return result;
     }
@@ -38,17 +31,13 @@ class UserDao {
         let users = null;
         
         try {
-            await this.mongoClient.connect();
-
+            const collection = await GetMongoCollection(UserEntity.DATABASE, UserEntity.COLLECTION);
             const options = limited ? this.limitedProjection : {};
 
-            users = await this.mongoClient.db(UserEntity.DATABASE).collection(UserEntity.COLLECTION).find({}, options).toArray();
+            users = await collection.find({}, options).toArray();
         }
         catch (e) {
             console.error(`An error occurred while retrieving all users!\n${e}`);
-        }
-        finally {
-            await this.mongoClient.close();
         }
 
         return users;
@@ -58,7 +47,7 @@ class UserDao {
         let user = null;
         
         try {
-            await this.mongoClient.connect();
+            const collection = await GetMongoCollection(UserEntity.DATABASE, UserEntity.COLLECTION);
 
             let query = {};
             
@@ -76,13 +65,10 @@ class UserDao {
 
             const options = limited ? this.limitedProjection : {};
 
-            user = await this.mongoClient.db(UserEntity.DATABASE).collection(UserEntity.COLLECTION).findOne(query, options);
+            user = await collection.findOne(query, options);
         }
         catch (e) {
             console.error(`An error occurred while retrieving a user with filters!\n${e}`);
-        }
-        finally {
-            await this.mongoClient.close();
         }
 
         return user;
@@ -92,9 +78,9 @@ class UserDao {
         let result = null;
         
         try {
-            await this.mongoClient.connect();
+            const collection = await GetMongoCollection(UserEntity.DATABASE, UserEntity.COLLECTION);
 
-            result = await this.mongoClient.db(UserEntity.DATABASE).collection(UserEntity.COLLECTION).insertOne(user);
+            result = await collection.insertOne(user);
         }
         catch (e) {
             if (e.name != 'MongoServerError') {
@@ -104,9 +90,6 @@ class UserDao {
                 result = e;
             }
         }
-        finally {
-            await this.mongoClient.close();
-        }
 
         return result;
     }
@@ -115,9 +98,9 @@ class UserDao {
         let result = null;
         
         try {
-            await this.mongoClient.connect();
+            const collection = await GetMongoCollection(UserEntity.DATABASE, UserEntity.COLLECTION);
 
-            result = await this.mongoClient.db(UserEntity.DATABASE).collection(UserEntity.COLLECTION).updateOne({ _id: new ObjectId(id) }, { $set: user }, {});
+            result = await collection.updateOne({ _id: new ObjectId(id) }, { $set: user }, {});
         }
         catch (e) {
             if (e.name != 'MongoServerError') {
@@ -126,9 +109,6 @@ class UserDao {
             else {
                 result = e;
             }
-        }
-        finally {
-            await this.mongoClient.close();
         }
 
         return result;

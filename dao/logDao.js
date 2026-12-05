@@ -1,4 +1,4 @@
-const { v4 } = require('uuid');
+const { randomUUID } = require('crypto');
 const { WIZARD, ACOLYTE } = require('../constants');
 const { BaseLogEntity } = require('../models/baseLogEntity');
 const { CardResultLogEntity } = require('../models/cardResultLogEntity');
@@ -75,7 +75,7 @@ class LogDao {
         if ([WIZARD, ACOLYTE].includes(logEntity.UserId)) return;
 
         const session = this.store.openSession();
-        let id = v4();
+        let id = randomUUID();
 
         await session.store(logEntity, id);
         await session.saveChanges();

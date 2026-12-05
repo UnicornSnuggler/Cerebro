@@ -1,8 +1,9 @@
 exports.ChooseRandomElements = function(array, number) {
     let choices = [];
     let clonedArray = array.map(x => x);
+    let count = Math.min(number, clonedArray.length);
 
-    for (let i = 0; i < number; i++) {
+    for (let i = 0; i < count; i++) {
         let randomIndex = Math.floor(Math.random() * clonedArray.length);
 
         choices.push(clonedArray[randomIndex]);
@@ -25,7 +26,7 @@ exports.CreateStringFromArray = function(array, delimiter = ', ', fullWordAnd = 
             output = `${array[0]} ${fullWordAnd ? 'and' : '&'} ${array[1]}`;
             break;
         default:
-            output = array.map(x => array.indexOf(x) === array.length - 1 ? `${fullWordAnd ? 'and' : '&'} ${x}` : `${x}`).join(delimiter);
+            output = array.map((x, index) => index === array.length - 1 ? `${fullWordAnd ? 'and' : '&'} ${x}` : `${x}`).join(delimiter);
             break;
     }
 

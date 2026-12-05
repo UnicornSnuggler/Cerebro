@@ -2,10 +2,10 @@ const { italic, bold, escapeMarkdown, ActionRowBuilder, ButtonBuilder, ButtonSty
 const { PackDao } = require('../dao/packDao');
 const { RuleDao } = require('../dao/ruleDao');
 const { ConfigurationDao } = require('../dao/configurationDao');
-const { CreateEmbed, RemoveComponents, SendMessageWithOptions } = require('../utilities/messageHelper');
+const { CreateEmbed, RemoveComponents, SendMessageWithOptions, UpdateInteractionWithLoading, BuildSelectionPrompt, PromptSelection } = require('../utilities/messageHelper');
 const { Summary } = require('./printingHelper');
 const { FormatSymbols, FormatText, SpoilerIfSpoilerTagged, QuoteText, ItalicizeText } = require('./stringHelper');
-const { RELEASED_EMOJI, COLORS, ID_LENGTH, INTERACT_APOLOGY, LOAD_APOLOGY, SYMBOLS, INTERACT_TIMEOUT, TINKERER_EMOJI, WARNING_EMOJI, REVIEWING_EMOJI, SECOND_MILLIS, MAX_ATTACHMENTS, ARTIST_EMOJI } = require('../constants');
+const { RELEASED_EMOJI, COLORS, ID_LENGTH, INTERACT_APOLOGY, LOAD_APOLOGY, SYMBOLS, INTERACT_TIMEOUT, TINKERER_EMOJI, WARNING_EMOJI, REVIEWING_EMOJI, SECOND_MILLIS, MAX_ATTACHMENTS, ARTIST_EMOJI, DEFAULT_ART_TOGGLE } = require('../constants');
 const { NavigationCollection } = require('../models/navigationCollection');
 const { SetDao } = require('../dao/setDao');
 const { ReportError } = require('./errorHelper');
@@ -17,7 +17,7 @@ const BuildCardImagePath = exports.BuildCardImagePath = function(card, artStyle 
     return `${process.env.cardImagePrefix}${card.Official ? 'official/' : `unofficial/`}${artStyle}.jpg`;
 }
 
-exports.BuildCollectionFromBatch = function(batch) {
+let BuildCollectionFromBatch = exports.BuildCollectionFromBatch = function(batch) {
     let collection = new NavigationCollection();
     collection.tag = 'Card';
     
@@ -103,7 +103,7 @@ const BuildEmbed = exports.BuildEmbed = function(card, alternateArt = null, spoi
     let image = BuildCardImagePath(card, alternateArt ?? card.Id);
 
     embed.setColor(COLORS[(["Leader", "Main Scheme", "Villain"].includes(card.Type) ? 'Villain' : card.Classification.replace('\'', ''))]);
-    embed.setTitle(SpoilerIfSpoilerTagged(FormatSymbols((card.Unique ? '{u}' : '') + card.Name + (card.Subname ? ` — ${card.Subname}` : '' ), card.SpoilerTag && !spoilerFree)));
+    embed.setTitle(SpoilerIfSpoilerTagged(FormatSymbols((card.Unique ? '{u}' : '') + card.Name + (card.Subname ? ` — ${card.Subname}` : '')), card.SpoilerTag && !spoilerFree));
     embed.setURL(image);
     embed.setDescription(description.join('\n\n'));
     embed.setFooter({ text: BuildFooter(card, spoilerFree) });
@@ -274,7 +274,7 @@ const BuildStats = exports.BuildStats = function(card) {
     return components.join('\n\n');
 }
 
-exports.CreateSelectBox = function(cards) {
+let CreateSelectBox = exports.CreateSelectBox = function(cards) {
     let selector = new StringSelectMenuBuilder()
         .setCustomId('selector')
         .setPlaceholder('No card selected...');
@@ -466,6 +466,9 @@ const Imbibe = exports.Imbibe = function(context, card, currentArtStyle, current
         }
 
         let messageOptions = {
+            allowedMentions: {
+                repliedUser: false
+            },
             components: components,
             embeds: embeds,
             files: files
@@ -475,6 +478,8 @@ const Imbibe = exports.Imbibe = function(context, card, currentArtStyle, current
         else promise = SendMessageWithOptions(context, messageOptions, !spoilerOverride && spoilerToggle);
             
         promise.then((message) => {
+            if (!message) return;
+
             const collector = message.createMessageComponentCollector({ componentType: ComponentType.Button, time: INTERACT_TIMEOUT * SECOND_MILLIS });
 
             collector.on('collect', async i => {
@@ -484,98 +489,103 @@ const Imbibe = exports.Imbibe = function(context, card, currentArtStyle, current
                     Imbibe(i, card, currentArtStyle, currentFace, currentElement, collection, rulesToggle, artToggle, null, true);
                 }
                 else if (i.user.id === userId) {
-                    if (i.customId != 'clearComponents') await collector.stop('navigation');
+                    if (i.customId === 'clearComponents') {
+                        await i.deferUpdate();
+                        collector.stop('cancellation');
+                        return;
+                    }
 
-                    i.deferUpdate()
-                    .then(async () => {
-                        let nextArtStyle = currentArtStyle;
-                        let nextCard = card;
-                        let nextFace = currentFace;
-                        let nextElement = currentElement;
-                        let nextCollection = collection;
-                        let nextRulesToggle = rulesToggle;
-                        let nextArtToggle = artToggle;
-                        let nextMessage = spoilerToggle ? null : message;
-                        let nextSpoilerToggle = spoilerToggle;
+                    collector.stop('navigation');
 
-                        switch (i.customId) {
-                            case 'cycleArt':
-                                nextArtStyle = currentArtStyle + 1 >= artStyles.length ? 0 : currentArtStyle + 1;
-
-                                break;
-                            case 'cycleFace':
-                                nextArtStyle = 0;
-                                nextFace = currentFace + 1 >= nextCollection.faces.length ? 0 : currentFace + 1;
-                                nextCard = nextCollection.cards.find(x => x.Id === nextCollection.faces[nextFace]);
-                                nextRulesToggle = false;
-                                
-                                if (nextCollection.elements) nextElement = nextCollection.elements.findIndex(x => x.cardId === nextCard.Id);
-
-                                break;
-                            case 'previousElement':
-                                nextArtStyle = 0;
-                                nextElement = currentElement - 1 >= 0 ? currentElement - 1 : nextCollection.elements.length - 1;
-                                nextCard = nextCollection.cards.find(x => x.Id === nextCollection.elements[nextElement].cardId);
-                                nextRulesToggle = false;
-                                
-                                if (nextCollection.elements[nextElement].faces) {
-                                    nextCollection.faces = nextCollection.elements[nextElement].faces;
-                                    nextFace = nextCollection.faces.findIndex(x => x === nextCard.Id);
-                                }
-                                else {
-                                    nextCollection.faces = [];
-                                    nextFace = -1;
-                                }
-                                
-                                break;
-                            case 'nextElement':
-                                nextArtStyle = 0;
-                                nextElement = currentElement + 1 >= nextCollection.elements.length ? 0 : currentElement + 1;
-                                nextCard = nextCollection.cards.find(x => x.Id === nextCollection.elements[nextElement].cardId);
-                                nextRulesToggle = false;
-                                
-                                if (nextCollection.elements[nextElement].faces) {
-                                    nextCollection.faces = nextCollection.elements[nextElement].faces;
-                                    nextFace = nextCollection.faces.findIndex(x => x === nextCard.Id);
-                                }
-                                else {
-                                    nextCollection.faces = [];
-                                    nextFace = -1;
-                                }
-                                
-                                break;
-                            case 'toggleRules':
-                                nextRulesToggle = !rulesToggle;
-                                nextArtToggle = false;
-
-                                break;
-                            case 'toggleArt':
-                                nextRulesToggle = false;
-                                nextArtToggle = !nextArtToggle;
-
-                                break;
-                            case 'clearComponents':
-                                collector.stop('cancellation');
-                                return;
-                            default:
-                                break;
-                        }
-
-                        Imbibe(context, nextCard, nextArtStyle, nextFace, nextElement, nextCollection, nextRulesToggle, nextArtToggle, nextMessage, nextSpoilerToggle);
+                    await i.update({
+                        allowedMentions: {
+                            repliedUser: false
+                        },
+                        attachments: [],
+                        components: [],
+                        content: null,
+                        embeds: [CreateEmbed(LOAD_APOLOGY)],
+                        files: []
                     });
+
+                    let nextArtStyle = currentArtStyle;
+                    let nextCard = card;
+                    let nextFace = currentFace;
+                    let nextElement = currentElement;
+                    let nextCollection = collection;
+                    let nextRulesToggle = rulesToggle;
+                    let nextArtToggle = artToggle;
+                    let nextMessage = spoilerToggle ? null : message;
+                    let nextSpoilerToggle = spoilerToggle;
+
+                    switch (i.customId) {
+                        case 'cycleArt':
+                            nextArtStyle = currentArtStyle + 1 >= artStyles.length ? 0 : currentArtStyle + 1;
+
+                            break;
+                        case 'cycleFace':
+                            nextArtStyle = 0;
+                            nextFace = currentFace + 1 >= nextCollection.faces.length ? 0 : currentFace + 1;
+                            nextCard = nextCollection.cards.find(x => x.Id === nextCollection.faces[nextFace]);
+                            nextRulesToggle = false;
+                            
+                            if (nextCollection.elements) nextElement = nextCollection.elements.findIndex(x => x.cardId === nextCard.Id);
+
+                            break;
+                        case 'previousElement':
+                            nextArtStyle = 0;
+                            nextElement = currentElement - 1 >= 0 ? currentElement - 1 : nextCollection.elements.length - 1;
+                            nextCard = nextCollection.cards.find(x => x.Id === nextCollection.elements[nextElement].cardId);
+                            nextRulesToggle = false;
+                            
+                            if (nextCollection.elements[nextElement].faces) {
+                                nextCollection.faces = nextCollection.elements[nextElement].faces;
+                                nextFace = nextCollection.faces.findIndex(x => x === nextCard.Id);
+                            }
+                            else {
+                                nextCollection.faces = [];
+                                nextFace = -1;
+                            }
+                            
+                            break;
+                        case 'nextElement':
+                            nextArtStyle = 0;
+                            nextElement = currentElement + 1 >= nextCollection.elements.length ? 0 : currentElement + 1;
+                            nextCard = nextCollection.cards.find(x => x.Id === nextCollection.elements[nextElement].cardId);
+                            nextRulesToggle = false;
+                            
+                            if (nextCollection.elements[nextElement].faces) {
+                                nextCollection.faces = nextCollection.elements[nextElement].faces;
+                                nextFace = nextCollection.faces.findIndex(x => x === nextCard.Id);
+                            }
+                            else {
+                                nextCollection.faces = [];
+                                nextFace = -1;
+                            }
+                            
+                            break;
+                        case 'toggleRules':
+                            nextRulesToggle = !rulesToggle;
+                            nextArtToggle = false;
+
+                            break;
+                        case 'toggleArt':
+                            nextRulesToggle = false;
+                            nextArtToggle = !nextArtToggle;
+
+                            break;
+                        default:
+                            break;
+                    }
+
+                    Imbibe(context, nextCard, nextArtStyle, nextFace, nextElement, nextCollection, nextRulesToggle, nextArtToggle, nextMessage, nextSpoilerToggle);
                 }
                 else i.reply({embeds: [CreateEmbed(INTERACT_APOLOGY)], ephemeral: true});
             });
 
             collector.on('end', async (i, reason) => {
-                if (!spoilerToggle) {
-                    let content = null;
-                    let removeFiles = true;
-
-                    if (reason === 'navigation') content = LOAD_APOLOGY;
-                    else removeFiles = !artToggle;
-                    
-                    await new Promise(() => RemoveComponents(message, content, removeFiles));
+                if (!spoilerToggle && reason !== 'navigation') {
+                    await RemoveComponents(message, null, !artToggle);
                 }
             });
         });
@@ -658,6 +668,9 @@ let QueueCompiledResult = exports.QueueCompiledResult = async function(context, 
         }
         
         let messageOptions = {
+            allowedMentions: {
+                repliedUser: false
+            },
             content: content.length ? content.join('\n\n') : null,
             components: overload ? [navigationRow] : [],
             embeds: [],
@@ -678,62 +691,169 @@ let QueueCompiledResult = exports.QueueCompiledResult = async function(context, 
 
             const collector = message.createMessageComponentCollector({ componentType: ComponentType.Button, time: INTERACT_TIMEOUT * SECOND_MILLIS });
 
-            collector.on('collect', i => {
+            collector.on('collect', async i => {
                 let userId = GetUserIdFromContext(context);
 
                 if (i.user.id === userId) {
-                    if (i.customId != 'clearComponents') collector.stop('navigation');
+                    if (i.customId === 'clearComponents') {
+                        await i.deferUpdate();
+                        collector.stop('cancellation');
+                        return;
+                    }
 
-                    i.deferUpdate()
-                    .then(async () => {
-                        let nextPageNumber = pageNumber;
+                    collector.stop('navigation');
 
-                        switch (i.customId) {
-                            case 'firstPage':
-                                nextPageNumber = 0;
-                                                                
-                                break;
-                            case 'previousPage':
-                                nextPageNumber = pageNumber - 1;
-                                                                
-                                break;
-                            case 'nextPage':
-                                nextPageNumber = pageNumber + 1;
-                                
-                                break;
-                            case 'lastPage':
-                                nextPageNumber = Math.ceil(cards.length / MAX_ATTACHMENTS) - 1;
-                                
-                                break;
-                            case 'clearComponents':
-                                collector.stop('cancellation');
-                                return;
-                            default:
-                                break;
-                        }
-
-                        QueueCompiledResult(context, cards, message, missing, nextPageNumber);
+                    await i.update({
+                        allowedMentions: {
+                            repliedUser: false
+                        },
+                        attachments: [],
+                        components: [],
+                        content: null,
+                        embeds: [CreateEmbed(LOAD_APOLOGY)],
+                        files: []
                     });
+
+                    let nextPageNumber = pageNumber;
+
+                    switch (i.customId) {
+                        case 'firstPage':
+                            nextPageNumber = 0;
+                                                            
+                            break;
+                        case 'previousPage':
+                            nextPageNumber = pageNumber - 1;
+                                                            
+                            break;
+                        case 'nextPage':
+                            nextPageNumber = pageNumber + 1;
+                            
+                            break;
+                        case 'lastPage':
+                            nextPageNumber = Math.ceil(cards.length / MAX_ATTACHMENTS) - 1;
+                            
+                            break;
+                        default:
+                            break;
+                    }
+
+                    QueueCompiledResult(context, cards, message, missing, nextPageNumber);
                 }
                 else i.reply({embeds: [CreateEmbed(INTERACT_APOLOGY)], ephemeral: true});
             });
 
             collector.on('end', async (i, reason) => {
-                let content = null;
-                let removeFiles = false;
-                let removeContent = false;
-
-                if (reason === 'navigation') {
-                    content = LOAD_APOLOGY;
-                    removeFiles = true;
-                    removeContent = true;
+                if (reason !== 'navigation') {
+                    await RemoveComponents(message, null, false, false);
                 }
-                
-                await new Promise(() => RemoveComponents(message, content, removeFiles, removeContent));
             });
         });
     }
     catch(e) {
+        ReportError(context, e);
+    }
+}
+
+let QueueCardResult = exports.QueueCardResult = async function(context, card, message = null) {
+    try {
+        const { CardDao } = require('../dao/cardDao');
+        const { LogCardResult } = require('./logHelper');
+
+        LogCardResult(context, card).catch(console.error);
+
+        let collection = await CardDao.FindFacesAndElements(card);
+
+        let expandedCard = collection.cards.find(x => x.Id === card.Id);
+        let currentArtStyle = FindUniqueArts(card).indexOf(card.Id);
+        let currentFace = collection.faces.length > 0 ? collection.faces.findIndex(x => x === expandedCard.Id) : -1;
+        let currentStage = collection.elements.length > 0 ? collection.elements.findIndex(x => x.cardId === expandedCard.Id) : -1;
+
+        Imbibe(context, expandedCard, currentArtStyle, currentFace, currentStage, collection, false, DEFAULT_ART_TOGGLE, message);
+    }
+    catch (e) {
+        ReportError(context, e);
+    }
+}
+
+let QueueBatchResult = exports.QueueBatchResult = function(context, batch, message = null) {
+    try {
+        let collection = BuildCollectionFromBatch(batch);
+
+        let card = collection.cards[0];
+        let currentArtStyle = 0;
+        let currentFace = collection.faces.length > 0 ? 0 : -1;
+        let currentElement = 0;
+
+        Imbibe(context, card, currentArtStyle, currentFace, currentElement, collection, false, DEFAULT_ART_TOGGLE, message);
+    }
+    catch (e) {
+        ReportError(context, e);
+    }
+}
+
+exports.SelectCardBox = async function(context, cards) {
+    try {
+        cards.sort((a, b) => {
+            if (a.Name < b.Name) return -1;
+            if (a.Name > b.Name) return 1;
+            else {
+                if (a.Id < b.Id) return -1;
+                if (a.Id > b.Id) return 1;
+                else return 0;
+            }
+        });
+
+        let items = cards.slice(0, 25);
+        let prompt = BuildSelectionPrompt(cards.length);
+        let selector = CreateSelectBox(items);
+        let buttons = [
+            new ButtonBuilder()
+                .setCustomId('browse')
+                .setLabel('Browse Results')
+                .setStyle(ButtonStyle.Primary),
+            new ButtonBuilder()
+                .setCustomId('showAll')
+                .setLabel('Show All')
+                .setStyle(ButtonStyle.Primary),
+            new ButtonBuilder()
+                .setCustomId('cancel')
+                .setLabel('Cancel Selection')
+                .setStyle(ButtonStyle.Danger)
+        ];
+
+        await PromptSelection({
+            context,
+            prompt,
+            selectMenu: selector,
+            buttons,
+            onInteract: async (i, collector, message) => {
+                if (i.componentType === ComponentType.Button) {
+                    if (i.customId === 'browse') {
+                        collector.stop('selection');
+                        await UpdateInteractionWithLoading(i);
+                        QueueBatchResult(context, cards, message);
+                    }
+                    else if (i.customId === 'showAll') {
+                        collector.stop('selection');
+                        await UpdateInteractionWithLoading(i);
+                        QueueCompiledResult(context, cards, message);
+                    }
+                    else {
+                        await i.deferUpdate();
+                        collector.stop('cancel');
+                    }
+                }
+                else {
+                    let card = items.find(x => x.Id === i.values[0]);
+
+                    collector.stop('selection');
+                    await UpdateInteractionWithLoading(i);
+                    QueueCardResult(context, card, message);
+                }
+            }
+        });
+    }
+    catch (e) {
         ReportError(context, e);
     }
 }
