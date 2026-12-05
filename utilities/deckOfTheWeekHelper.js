@@ -1,4 +1,4 @@
-const { CreateEmbed } = require('./messageHelper');
+const { CreateEmbed, HasRequiredPermissions } = require('./messageHelper');
 const { COLORS, OFFICIAL, IMAGE_WIDTH, IMAGE_HEIGHT } = require('../constants')
 const { CardDao } = require('../dao/cardDao');
 const { BuildCardImagePath } = require('./cardHelper');
@@ -46,15 +46,16 @@ const deckOfTheWeek = exports.deckOfTheWeek = async function(guild, channels, ro
 
             if (channel) {
                 let permissions = guild.members.me.permissionsIn(channelId);
+                let permissionCheck = HasRequiredPermissions(guild, channel, { requireAttachFiles: true });
 
-                if (permissions.has(PermissionsBitField.Flags.ViewChannel) && permissions.has(PermissionsBitField.Flags.SendMessages) && permissions.has(PermissionsBitField.Flags.ManageMessages)) {
+                if (permissionCheck?.authorized) {
                     let ping = `It's time for the **Deck of the Week**!`;
 
                     if (role) {
                         ping = ping.replace('\*\*Deck of the Week\*\*', `<@&${role}>`);
                     }
 
-                    if (permissions.has(PermissionsBitField.Flags.CreatePublicThreads)) {
+                    if (permissions.has(PermissionsBitField.Flags.CreatePublicThreads) && permissions.has(PermissionsBitField.Flags.SendMessagesInThreads)) {
                         channel.send({
                             embeds: [baseEmbed]
                         })
