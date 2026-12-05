@@ -67,7 +67,7 @@ module.exports = {
             let typeOption = context.options.getString('type');
             let command = `/request`;
 
-            new Promise(() => LogCommand(context, command, null));
+            LogCommand(context, command, null).catch(console.error);
 
             if (subCommand === 'list') {
                 let requests = [];

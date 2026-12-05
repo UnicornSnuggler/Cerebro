@@ -1,12 +1,14 @@
+require('dotenv').config();
 const { CardDao } = require('./dao/cardDao');
 const { PackDao } = require('./dao/packDao');
 const { SetDao } = require('./dao/setDao');
 const { UserDao } = require('./dao/userDao');
-const { OFFICIAL, ALL, UNOFFICIAL, FALSE, TRUE, UNAUTHORIZED_APOLOGY, VALIDATION_APOLOGY, VALIDATION_ERRORS, DUPLICATE_CODE, DUPLICATE_APOLOGY, VALIDATION_CODE, STATUS_CODES, ERROR_MESSAGES, BAD_ID_APOLOGY, ID_NOT_FOUND_APOLOGY, USER_NOT_FOUND_APOLOGY, INVALID_PASSWORD_APOLOGY } = require('./constants');
+const { OFFICIAL, ALL, UNOFFICIAL, FALSE, TRUE, UNAUTHORIZED_APOLOGY, VALIDATION_APOLOGY, DUPLICATE_CODE, DUPLICATE_APOLOGY, VALIDATION_CODE, STATUS_CODES, ERROR_MESSAGES, BAD_ID_APOLOGY, ID_NOT_FOUND_APOLOGY, USER_NOT_FOUND_APOLOGY, INVALID_PASSWORD_APOLOGY } = require('./constants');
 const { ArtistDao } = require('./dao/artistDao');
 const { FormattingDao } = require('./dao/formattingDao');
 const { ValidateQuerySyntax } = require('./utilities/queryHelper');
 
+const crypto = require('crypto');
 const axios = require('axios');
 const express = require('express');
 const cors = require('cors');
@@ -20,13 +22,13 @@ const app = express();
 
 app.use(cors());
 app.use(express.json());
-
-// Support functions
-
-function DefaultHeaders(res) {
+app.use(function(req, res, next) {
     res.setHeader('Content-Type', 'application/json')
         .setHeader('Access-Control-Allow-Origin', '*');
-}
+    next();
+});
+
+// Support functions
 
 function EvaluateValidationError(validationErrors, property, parent, root) {
     if (property.operatorName == 'properties') {
@@ -106,26 +108,99 @@ async function ValidateToken(req) {
     }
 };
 
+async function RequireAuth(req, res, next) {
+    const authorized = await ValidateToken(req);
+
+    if (!authorized) {
+        res.status(STATUS_CODES.UNAUTHORIZED)
+            .end(JSON.stringify({ error: UNAUTHORIZED_APOLOGY }));
+        return;
+    }
+
+    next();
+}
+
+function ValidateObjectIdParam(paramName) {
+    return function(req, res, next) {
+        if (!ObjectId.isValid(req.params[paramName])) {
+            res.status(STATUS_CODES.BAD_REQUEST)
+                .end(JSON.stringify({ error: BAD_ID_APOLOGY }));
+            return;
+        }
+
+        next();
+    };
+}
+
+function HandleMongoWriteResult(res, result, { checkMatchedCount = false, checkDeletedCount = false } = {}) {
+    if (!result || (!result.acknowledged && checkDeletedCount)) {
+        res.status(STATUS_CODES.INTERNAL_SERVER_ERROR)
+            .end(JSON.stringify({ error: `An unknown error has occurred...` }));
+        return false;
+    }
+
+    if (!result.acknowledged) {
+        if (result.code == DUPLICATE_CODE) {
+            res.status(STATUS_CODES.CONFLICT)
+                .end(JSON.stringify({ error: DUPLICATE_APOLOGY }));
+        }
+        else if (result.code == VALIDATION_CODE) {
+            let formattedErrors = FormatValidationErrors(result.errInfo.details.schemaRulesNotSatisfied);
+
+            res.status(STATUS_CODES.BAD_REQUEST)
+                .end(JSON.stringify({ error: VALIDATION_APOLOGY, validationErrors: formattedErrors }));
+        }
+        else {
+            res.status(STATUS_CODES.INTERNAL_SERVER_ERROR)
+                .end(JSON.stringify({ error: `An unknown error has occurred...` }));
+        }
+
+        return false;
+    }
+
+    if ((checkMatchedCount && result.matchedCount == 0) || (checkDeletedCount && result.deletedCount == 0)) {
+        res.status(STATUS_CODES.NOT_FOUND)
+            .end(JSON.stringify({ error: ID_NOT_FOUND_APOLOGY }));
+        return false;
+    }
+
+    return true;
+}
+
+function SanitizeUser(user) {
+    if (!user) return user;
+
+    const { passwordHash, ...sanitized } = user;
+    return sanitized;
+}
+
+function PasswordsMatch(expectedHash, providedHash) {
+    if (typeof expectedHash !== 'string' || typeof providedHash !== 'string') return false;
+
+    const expectedBuf = Buffer.from(expectedHash, 'utf8');
+    const providedBuf = Buffer.from(providedHash, 'utf8');
+
+    if (expectedBuf.length !== providedBuf.length) return false;
+
+    return crypto.timingSafeEqual(expectedBuf, providedBuf);
+}
+
 // RavenDB endpoints
 
 app.get('/artists', async function(req, res) {
-    DefaultHeaders(res);
-    
     let id = RetrieveQueryParameter(req, 'id');
     let name = RetrieveQueryParameter(req, 'name');
 
     let results = await ArtistDao.RetrieveWithFilters(id, name);
 
     results.sort(function(a, b) {
-        return a.Name - b.Name;
+        return (a.Name ?? '').localeCompare(b.Name ?? '');
     });
 
     res.end(JSON.stringify(results));
 });
 
 app.get('/cards', async function(req, res) {
-    DefaultHeaders(res);
-    
     let results = [];
     
     let origin = RetrieveQueryParameter(req, 'origin') || ALL;
@@ -221,15 +296,13 @@ app.get('/cards', async function(req, res) {
     }
 
     results.sort(function(a, b) {
-        return a.Id - b.Id;
+        return (a.Id ?? '').localeCompare(b.Id ?? '');
     });
 
     res.end(JSON.stringify(results));
 });
 
 app.get('/formattings', async function(req, res) {
-    DefaultHeaders(res);
-    
     let results = await FormattingDao.RetrieveWithFilters();
 
     results.sort(function(a, b) {
@@ -242,8 +315,6 @@ app.get('/formattings', async function(req, res) {
 });
 
 app.get('/packs', async function(req, res) {
-    DefaultHeaders(res);
-
     let origin = RetrieveQueryParameter(req, 'origin') || OFFICIAL;
 
     if (![ALL, OFFICIAL, UNOFFICIAL].includes(origin)) {
@@ -268,15 +339,13 @@ app.get('/packs', async function(req, res) {
     let results = await PackDao.RetrieveWithFilters(origin, id, incomplete, name);
 
     results.sort(function(a, b) {
-        return a.Name - b.Name;
+        return (a.Name ?? '').localeCompare(b.Name ?? '');
     });
 
     res.end(JSON.stringify(results));
 });
 
 app.get('/sets', async function(req, res) {
-    DefaultHeaders(res);
-
     let origin = RetrieveQueryParameter(req, 'origin') || OFFICIAL;
 
     if (![ALL, OFFICIAL, UNOFFICIAL].includes(origin)) {
@@ -295,21 +364,30 @@ app.get('/sets', async function(req, res) {
     let results = await SetDao.RetrieveWithFilters(origin, filters);
 
     results.sort(function(a, b) {
-        return a.Name - b.Name;
+        return (a.Name ?? '').localeCompare(b.Name ?? '');
     });
 
     res.end(JSON.stringify(results));
 });
 
 app.get('/query', async function(req, res) {
-    DefaultHeaders(res);
-
     let input = RetrieveQueryParameter(req, 'input', false);
-    let decodedInput = decodeURI(input);
 
     if (!input) {
         res.status(STATUS_CODES.BAD_REQUEST)
             .end(JSON.stringify({ error: `The 'input' parameter is required...` }));
+
+        return;
+    }
+
+    let decodedInput;
+
+    try {
+        decodedInput = decodeURI(input);
+    }
+    catch (error) {
+        res.status(STATUS_CODES.BAD_REQUEST)
+            .end(JSON.stringify({ error: `The 'input' parameter is not valid URI encoding...` }));
 
         return;
     }
@@ -326,7 +404,7 @@ app.get('/query', async function(req, res) {
     let results = await CardDao.RetrieveWithAdvancedQueryLanguage(validation.output);
 
     results.sort(function(a, b) {
-        return a.Id - b.Id;
+        return (a.Id ?? '').localeCompare(b.Id ?? '');
     });
 
     res.end(JSON.stringify(results));
@@ -334,49 +412,16 @@ app.get('/query', async function(req, res) {
 
 // /decks endpoints
 
-app.delete('/decks/:deckId', async function(req, res) {
-    DefaultHeaders(res);
+app.delete('/decks/:deckId', RequireAuth, ValidateObjectIdParam('deckId'), async function(req, res) {
+    const result = await DeckDao.DeleteDeck(req.params.deckId);
 
-    let authorized = await ValidateToken(req);
-
-    if (!authorized) {
-        res.status(STATUS_CODES.UNAUTHORIZED)
-            .end(JSON.stringify({ error: UNAUTHORIZED_APOLOGY }));
-
-        return;
-    }
-
-    let deckId = req.params.deckId;
-
-    if (!ObjectId.isValid(deckId)) {
-        res.status(STATUS_CODES.BAD_REQUEST)
-            .end(JSON.stringify({ error: BAD_ID_APOLOGY }));
-
-        return;
-    }
-    
-    const result = await DeckDao.DeleteDeck(deckId);
-
-    if (!result || !result.acknowledged) {
-        res.status(STATUS_CODES.INTERNAL_SERVER_ERROR)
-            .end(JSON.stringify({ error: `An unknown error has occurred...` }));
-        
-        return;
-    }
-    else if (result.deletedCount == 0) {
-        res.status(STATUS_CODES.NOT_FOUND)
-            .end(JSON.stringify({ error: ID_NOT_FOUND_APOLOGY }));
-
-        return;
-    }
+    if (!HandleMongoWriteResult(res, result, { checkDeletedCount: true })) return;
 
     res.status(STATUS_CODES.NO_CONTENT)
         .end();
 });
 
 app.get('/decks', async function(req, res) {
-    DefaultHeaders(res);
-
     let filters = {};
 
     if (req.query.hasOwnProperty('id')) filters._id = RetrieveQueryParameter(req, 'id', false);
@@ -393,47 +438,31 @@ app.get('/decks', async function(req, res) {
         return;
     }
 
-	let decks = (Object.keys(filters).length > 0) ? await DeckDao.RetrieveDeckWithFilters(filters) : await DeckDao.RetrieveAllDecks();
+    let decks = (Object.keys(filters).length > 0) ? await DeckDao.RetrieveDeckWithFilters(filters) : await DeckDao.RetrieveAllDecks();
 
-    res.end(decks ? JSON.stringify(decks) : []);
+    res.end(JSON.stringify(decks ?? []));
 });
 
-app.get('/decks/:deckId', async function(req, res) {
-    DefaultHeaders(res);
+app.get('/decks/:deckId', ValidateObjectIdParam('deckId'), async function(req, res) {
+    const result = await DeckDao.RetrieveDeckWithFilters({ _id: req.params.deckId });
 
-    let deckId = req.params.deckId;
-
-    if (!ObjectId.isValid(deckId)) {
-        res.status(STATUS_CODES.BAD_REQUEST)
-            .end(JSON.stringify({ error: BAD_ID_APOLOGY }));
+    if (!result) {
+        res.status(STATUS_CODES.INTERNAL_SERVER_ERROR)
+            .end(JSON.stringify({ error: `An unknown error has occurred...` }));
 
         return;
     }
-
-    const result = await DeckDao.RetrieveDeckWithFilters({ _id: deckId });
-
-    if (!result) {
+    else if (result.length === 0) {
         res.status(STATUS_CODES.NOT_FOUND)
             .end(JSON.stringify({ error: ID_NOT_FOUND_APOLOGY }));
 
         return;
     }
 
-    res.end(JSON.stringify(result));
+    res.end(JSON.stringify(result[0]));
 });
 
-app.post('/decks', async function(req, res) {
-    DefaultHeaders(res);
-
-    let authorized = await ValidateToken(req);
-
-    if (!authorized) {
-        res.status(STATUS_CODES.UNAUTHORIZED)
-            .end(JSON.stringify({ error: UNAUTHORIZED_APOLOGY }));
-
-        return;
-    }
-
+app.post('/decks', RequireAuth, async function(req, res) {
     const deck = req.body;
 
     if (!ObjectId.isValid(deck.authorId)) {
@@ -452,31 +481,7 @@ app.post('/decks', async function(req, res) {
     
     const result = await DeckDao.StoreNewDeck(formattedDeck);
 
-    if (!result) {
-        res.status(STATUS_CODES.INTERNAL_SERVER_ERROR)
-            .end(JSON.stringify({ error: `An unknown error has occurred...` }));
-        
-        return;
-    }
-
-    if (!result.acknowledged) {
-        if (result.code == DUPLICATE_CODE) {
-            res.status(STATUS_CODES.CONFLICT)
-                .end(JSON.stringify({ error: DUPLICATE_APOLOGY }));
-        }
-        else if (result.code == VALIDATION_CODE) {
-            let formattedErrors = FormatValidationErrors(result.errInfo.details.schemaRulesNotSatisfied);
-
-            res.status(STATUS_CODES.BAD_REQUEST)
-                .end(JSON.stringify({ error: VALIDATION_APOLOGY, validationErrors: formattedErrors }));
-        }
-        else {
-            res.status(STATUS_CODES.INTERNAL_SERVER_ERROR)
-                .end(JSON.stringify({ error: `An unknown error has occurred...` }));
-        }
-
-        return;
-    }
+    if (!HandleMongoWriteResult(res, result)) return;
 
     const createdDeck = await DeckDao.RetrieveDeckWithFilters({ _id: result.insertedId });
 
@@ -484,27 +489,8 @@ app.post('/decks', async function(req, res) {
         .end(JSON.stringify(createdDeck));
 });
 
-app.put('/decks/:deckId', async function(req, res) {
-    DefaultHeaders(res);
-
-    let authorized = await ValidateToken(req);
-
-    if (!authorized) {
-        res.status(STATUS_CODES.UNAUTHORIZED)
-            .end(JSON.stringify({ error: UNAUTHORIZED_APOLOGY }));
-
-        return;
-    }
-
+app.put('/decks/:deckId', RequireAuth, ValidateObjectIdParam('deckId'), async function(req, res) {
     let deckId = req.params.deckId;
-    
-    if (!ObjectId.isValid(deckId)) {
-        res.status(STATUS_CODES.BAD_REQUEST)
-            .end(JSON.stringify({ error: BAD_ID_APOLOGY }));
-
-        return;
-    }
-
     const deck = req.body;
 
     if (deck.hasOwnProperty('authorId')) {
@@ -526,37 +512,7 @@ app.put('/decks/:deckId', async function(req, res) {
     
     const result = await DeckDao.UpdateDeck(deckId, formattedDeck);
 
-    if (!result) {
-        res.status(STATUS_CODES.INTERNAL_SERVER_ERROR)
-            .end(JSON.stringify({ error: `An unknown error has occurred...` }));
-        
-        return;
-    }
-
-    if (!result.acknowledged) {
-        if (result.code == DUPLICATE_CODE) {
-            res.status(STATUS_CODES.CONFLICT)
-                .end(JSON.stringify({ error: DUPLICATE_APOLOGY }));
-        }
-        else if (result.code == VALIDATION_CODE) {
-            let formattedErrors = FormatValidationErrors(result.errInfo.details.schemaRulesNotSatisfied);
-
-            res.status(STATUS_CODES.BAD_REQUEST)
-                .end(JSON.stringify({ error: VALIDATION_APOLOGY, validationErrors: formattedErrors }));
-        }
-        else {
-            res.status(STATUS_CODES.INTERNAL_SERVER_ERROR)
-                .end(JSON.stringify({ error: `An unknown error has occurred...` }));
-        }
-
-        return;
-    }
-    else if (result.matchedCount == 0) {
-        res.status(STATUS_CODES.NOT_FOUND)
-            .end(JSON.stringify({ error: ID_NOT_FOUND_APOLOGY }));
-
-        return;
-    }
+    if (!HandleMongoWriteResult(res, result, { checkMatchedCount: true })) return;
 
     const updatedDeck = await DeckDao.RetrieveDeckWithFilters({ _id: deckId });
 
@@ -565,49 +521,16 @@ app.put('/decks/:deckId', async function(req, res) {
 
 // /users endpoints
 
-app.delete('/users/:userId', async function(req, res) {
-    DefaultHeaders(res);
+app.delete('/users/:userId', RequireAuth, ValidateObjectIdParam('userId'), async function(req, res) {
+    const result = await UserDao.DeleteUser(req.params.userId);
 
-    let authorized = await ValidateToken(req);
-
-    if (!authorized) {
-        res.status(STATUS_CODES.UNAUTHORIZED)
-            .end(JSON.stringify({ error: UNAUTHORIZED_APOLOGY }));
-
-        return;
-    }
-
-    let userId = req.params.userId;
-
-    if (!ObjectId.isValid(userId)) {
-        res.status(STATUS_CODES.BAD_REQUEST)
-            .end(JSON.stringify({ error: BAD_ID_APOLOGY }));
-
-        return;
-    }
-    
-    const result = await UserDao.DeleteUser(userId);
-
-    if (!result || !result.acknowledged) {
-        res.status(STATUS_CODES.INTERNAL_SERVER_ERROR)
-            .end(JSON.stringify({ error: `An unknown error has occurred...` }));
-        
-        return;
-    }
-    else if (result.deletedCount == 0) {
-        res.status(STATUS_CODES.NOT_FOUND)
-            .end(JSON.stringify({ error: ID_NOT_FOUND_APOLOGY }));
-
-        return;
-    }
+    if (!HandleMongoWriteResult(res, result, { checkDeletedCount: true })) return;
 
     res.status(STATUS_CODES.NO_CONTENT)
         .end();
 });
 
 app.get('/users', async function(req, res) {
-    DefaultHeaders(res);
-
     let authorized = await ValidateToken(req);
 
     let filters = {};
@@ -621,32 +544,21 @@ app.get('/users', async function(req, res) {
         let user = await UserDao.RetrieveUserWithFilters(!authorized, filters);
 
         if (user) {
-            results.push(user);
+            results.push(SanitizeUser(user));
         }
     }
     else {
         let users = await UserDao.RetrieveAllUsers(!authorized);
 
         if (users) {
-            results = users;
+            results = users.map(SanitizeUser);
         }
     }
 
     res.end(JSON.stringify(results));
 });
 
-app.post('/users', async function(req, res) {
-    DefaultHeaders(res);
-
-    let authorized = await ValidateToken(req);
-
-    if (!authorized) {
-        res.status(STATUS_CODES.UNAUTHORIZED)
-            .end(JSON.stringify({ error: UNAUTHORIZED_APOLOGY }));
-
-        return;
-    }
-
+app.post('/users', RequireAuth, async function(req, res) {
     const user = req.body;
 
     const formattedUser = new UserEntity(user);
@@ -656,59 +568,16 @@ app.post('/users', async function(req, res) {
     
     const result = await UserDao.StoreNewUser(formattedUser);
 
-    if (!result) {
-        res.status(STATUS_CODES.INTERNAL_SERVER_ERROR)
-            .end(JSON.stringify({ error: `An unknown error has occurred...` }));
-        
-        return;
-    }
-
-    if (!result.acknowledged) {
-        if (result.code == DUPLICATE_CODE) {
-            res.status(STATUS_CODES.CONFLICT)
-                .end(JSON.stringify({ error: DUPLICATE_APOLOGY }));
-        }
-        else if (result.code == VALIDATION_CODE) {
-            let formattedErrors = FormatValidationErrors(result.errInfo.details.schemaRulesNotSatisfied);
-
-            res.status(STATUS_CODES.BAD_REQUEST)
-                .end(JSON.stringify({ error: VALIDATION_APOLOGY, validationErrors: formattedErrors }));
-        }
-        else {
-            res.status(STATUS_CODES.INTERNAL_SERVER_ERROR)
-                .end(JSON.stringify({ error: `An unknown error has occurred...` }));
-        }
-
-        return;
-    }
+    if (!HandleMongoWriteResult(res, result)) return;
 
     const createdUser = await UserDao.RetrieveUserWithFilters(false, { _id: result.insertedId });
 
     res.status(STATUS_CODES.CREATED)
-        .end(JSON.stringify(createdUser));
+        .end(JSON.stringify(SanitizeUser(createdUser)));
 });
 
-app.put('/users/:userId', async function(req, res) {
-    DefaultHeaders(res);
-
-    let authorized = await ValidateToken(req);
-
-    if (!authorized) {
-        res.status(STATUS_CODES.UNAUTHORIZED)
-            .end(JSON.stringify({ error: UNAUTHORIZED_APOLOGY }));
-
-        return;
-    }
-
+app.put('/users/:userId', RequireAuth, ValidateObjectIdParam('userId'), async function(req, res) {
     let userId = req.params.userId;
-    
-    if (!ObjectId.isValid(userId)) {
-        res.status(STATUS_CODES.BAD_REQUEST)
-            .end(JSON.stringify({ error: BAD_ID_APOLOGY }));
-
-        return;
-    }
-
     const user = req.body;
 
     const formattedUser = new UserEntity(user);
@@ -719,55 +588,14 @@ app.put('/users/:userId', async function(req, res) {
     
     const result = await UserDao.UpdateUser(userId, formattedUser);
 
-    if (!result) {
-        res.status(STATUS_CODES.INTERNAL_SERVER_ERROR)
-            .end(JSON.stringify({ error: `An unknown error has occurred...` }));
-        
-        return;
-    }
-
-    if (!result.acknowledged) {
-        if (result.code == DUPLICATE_CODE) {
-            res.status(STATUS_CODES.CONFLICT)
-                .end(JSON.stringify({ error: DUPLICATE_APOLOGY }));
-        }
-        else if (result.code == VALIDATION_CODE) {
-            let formattedErrors = FormatValidationErrors(result.errInfo.details.schemaRulesNotSatisfied);
-
-            res.status(STATUS_CODES.BAD_REQUEST)
-                .end(JSON.stringify({ error: VALIDATION_APOLOGY, validationErrors: formattedErrors }));
-        }
-        else {
-            res.status(STATUS_CODES.INTERNAL_SERVER_ERROR)
-                .end(JSON.stringify({ error: `An unknown error has occurred...` }));
-        }
-
-        return;
-    }
-    else if (result.matchedCount == 0) {
-        res.status(STATUS_CODES.NOT_FOUND)
-            .end(JSON.stringify({ error: ID_NOT_FOUND_APOLOGY }));
-
-        return;
-    }
+    if (!HandleMongoWriteResult(res, result, { checkMatchedCount: true })) return;
 
     const updatedUser = await UserDao.RetrieveUserWithFilters(false, { _id: userId });
 
-    res.end(JSON.stringify(updatedUser));
+    res.end(JSON.stringify(SanitizeUser(updatedUser)));
 });
 
-app.post('/users/login', async function(req, res) {
-    DefaultHeaders(res);
-
-    let authorized = await ValidateToken(req);
-
-    if (!authorized) {
-        res.status(STATUS_CODES.UNAUTHORIZED)
-            .end(JSON.stringify({ error: UNAUTHORIZED_APOLOGY }));
-
-        return;
-    }
-
+app.post('/users/login', RequireAuth, async function(req, res) {
     const user = req.body;
 
     const formattedUser = new UserEntity(user);
@@ -797,7 +625,7 @@ app.post('/users/login', async function(req, res) {
 
         return;
     }
-    else if (result.passwordHash != formattedUser.passwordHash) {
+    else if (!PasswordsMatch(result.passwordHash, formattedUser.passwordHash)) {
         res.status(STATUS_CODES.UNAUTHORIZED)
             .end(JSON.stringify({ error: INVALID_PASSWORD_APOLOGY }));
 
@@ -805,28 +633,13 @@ app.post('/users/login', async function(req, res) {
     }
     else {
         res.status(STATUS_CODES.OK)
-            .end(JSON.stringify(result));
+            .end(JSON.stringify(SanitizeUser(result)));
     }
 });
 
 // Invalid paths
 
-app.delete('*', function(req, res) {
-    res.status(STATUS_CODES.NOT_FOUND)
-        .end(JSON.stringify({ error: ERROR_MESSAGES[Math.floor(Math.random() * ERROR_MESSAGES.length)] }));
-});
-
-app.get('*', function(req, res) {
-    res.status(STATUS_CODES.NOT_FOUND)
-        .end(JSON.stringify({ error: ERROR_MESSAGES[Math.floor(Math.random() * ERROR_MESSAGES.length)] }));
-});
-
-app.post('*', function(req, res) {
-    res.status(STATUS_CODES.NOT_FOUND)
-        .end(JSON.stringify({ error: ERROR_MESSAGES[Math.floor(Math.random() * ERROR_MESSAGES.length)] }));
-});
-
-app.put('*', function(req, res) {
+app.all('*', function(req, res) {
     res.status(STATUS_CODES.NOT_FOUND)
         .end(JSON.stringify({ error: ERROR_MESSAGES[Math.floor(Math.random() * ERROR_MESSAGES.length)] }));
 });

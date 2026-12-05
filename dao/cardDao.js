@@ -239,7 +239,7 @@ class CardDao {
             }
 
             results.sort(function(a, b) {
-                return a.Id - b.Id;
+                return (a.Id ?? '').localeCompare(b.Id ?? '');
             });
 
             let matches = results.filter(function(card) {
@@ -483,7 +483,7 @@ class CardDao {
             }
 
             results.sort(function(a, b) {
-                return a.Id - b.Id;
+                return (a.Id ?? '').localeCompare(b.Id ?? '');
             });
 
             return results;
@@ -552,7 +552,7 @@ class CardDao {
             }
 
             results.sort(function(a, b) {
-                return a.Id - b.Id;
+                return (a.Id ?? '').localeCompare(b.Id ?? '');
             });
 
             return results;

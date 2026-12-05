@@ -1,5 +1,5 @@
-const { PermissionsBitField, EmbedBuilder } = require("discord.js");
-const { COLORS, PRODUCTION_BOT, WIZARD, ACOLYTE } = require("../constants");
+const { PermissionsBitField, EmbedBuilder, ActionRowBuilder, ComponentType, RESTJSONErrorCodes } = require("discord.js");
+const { COLORS, PRODUCTION_BOT, WIZARD, ACOLYTE, INTERACT_APOLOGY, LOAD_APOLOGY, SELECT_TIMEOUT, SECOND_MILLIS } = require("../constants");
 const { ConfigurationDao } = require("../dao/configurationDao");
 const { ReportError } = require("./errorHelper");
 const { GetUserIdFromContext } = require("./userHelper");
@@ -101,13 +101,16 @@ exports.DirectMessageUser = async function(user, message) {
         });
     }
     catch (e) {
-        ReportError(context, e);
+        ReportError(null, e);
     }
 }
 
-exports.RemoveComponents = function(message, embedContent, removeFiles = true, removeContent = false) {
+let RemoveComponents = exports.RemoveComponents = async function(message, embedContent, removeFiles = true, removeContent = false) {
     try {
         let messageOptions = {
+            allowedMentions: {
+                repliedUser: false
+            },
             components: []
         };
         
@@ -122,18 +125,21 @@ exports.RemoveComponents = function(message, embedContent, removeFiles = true, r
         
         if (embedContent) messageOptions.embeds = [CreateEmbed(embedContent)];
         
-        return message.edit(messageOptions);
+        return await message.edit(messageOptions);
     }
     catch(e) {
+        if (e?.code === RESTJSONErrorCodes.UnknownMessage || e?.code === RESTJSONErrorCodes.MissingPermissions) return null;
+
         ReportError(message, e);
+        return null;
     }
 }
 
-let SendContentAsEmbed = exports.SendContentAsEmbed = function(context, content, components = null, ephemeral = false) {
+let SendContentAsEmbed = exports.SendContentAsEmbed = async function(context, content, components = null, ephemeral = false) {
     try {
         let embed = CreateEmbed(content);
 
-        return context.reply({
+        return await context.reply({
             allowedMentions: {
                 repliedUser: false
             },
@@ -146,21 +152,117 @@ let SendContentAsEmbed = exports.SendContentAsEmbed = function(context, content,
     }
     catch (e) {
         ReportError(context, e);
+        return null;
     }
 }
 
-exports.SendMessageWithOptions = function(context, options, ephemeral = false) {
+exports.SendMessageWithOptions = async function(context, options, ephemeral = false) {
     try {
         options.allowedMentions = {
-            repliedUser: false,
-            failIfNotExists: false
+            repliedUser: false
         };
         options.ephemeral = ephemeral;
         options.fetchReply = true;
+        options.failIfNotExists = false;
 
-        return context.reply(options);
+        return await context.reply(options);
     }
     catch (e) {
         ReportError(context, e);
+        return null;
+    }
+}
+
+exports.UpdateInteractionWithLoading = async function(interaction, content = LOAD_APOLOGY) {
+    return await interaction.update({
+        allowedMentions: {
+            repliedUser: false
+        },
+        attachments: [],
+        components: [],
+        content: null,
+        embeds: [CreateEmbed(content)],
+        files: []
+    });
+}
+
+exports.BuildSelectionPrompt = function(totalCount, overflowSuffix = ' Only the top 25 results could be shown.') {
+    let prompt = `${totalCount} results were found for the given query!`;
+
+    if (totalCount > 25) {
+        prompt += overflowSuffix;
+    }
+
+    return `${prompt}\n\nPlease select from the following...`;
+}
+
+exports.PromptSelection = async function({
+    context,
+    prompt,
+    selectMenu = null,
+    buttons = [],
+    timeoutSeconds = SELECT_TIMEOUT,
+    cancelMessage = 'Selection was canceled...',
+    timeoutMessage = 'The timeout was reached...',
+    deleteOnSelect = false,
+    deleteOnEnd = false,
+    onInteract
+}) {
+    try {
+        let rows = [];
+
+        if (selectMenu) rows.push(new ActionRowBuilder().addComponents(selectMenu));
+        if (buttons.length > 0) rows.push(new ActionRowBuilder().addComponents(buttons));
+
+        let message = await SendContentAsEmbed(context, prompt, rows);
+        if (!message) return null;
+
+        return await new Promise((resolve) => {
+            let result = null;
+            let collectorOptions = { time: timeoutSeconds * SECOND_MILLIS };
+
+            if (selectMenu && buttons.length === 0) collectorOptions.componentType = ComponentType.StringSelect;
+            else if (!selectMenu && buttons.length > 0) collectorOptions.componentType = ComponentType.Button;
+
+            const collector = message.createMessageComponentCollector(collectorOptions);
+
+            collector.on('collect', async i => {
+                try {
+                    let userId = GetUserIdFromContext(context);
+
+                    if (i.user.id !== userId) {
+                        await i.reply({ embeds: [CreateEmbed(INTERACT_APOLOGY)], ephemeral: true });
+                        return;
+                    }
+
+                    result = await onInteract(i, collector, message);
+                }
+                catch (e) {
+                    ReportError(context, e);
+                }
+            });
+
+            collector.on('end', async (collected, reason) => {
+                try {
+                    if (reason === 'selection') {
+                        if (deleteOnSelect) await message.delete().catch(() => {});
+                    }
+                    else if (deleteOnEnd) {
+                        await message.delete().catch(() => {});
+                    }
+                    else {
+                        let content = reason === 'cancel' ? cancelMessage : timeoutMessage;
+                        await RemoveComponents(message, content);
+                    }
+                }
+                finally {
+                    resolve(result);
+                }
+            });
+        });
+    }
+    catch (e) {
+        ReportError(context, e);
+        return null;
     }
 }

@@ -89,7 +89,7 @@ exports.BuildCardResultsEmbed = async function(results, scale, timeframe) {
         return embed;
     }
     catch (e) {
-        ReportError(context, e);
+        ReportError(null, e);
     }
 }
 

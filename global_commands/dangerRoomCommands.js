@@ -242,7 +242,7 @@ module.exports = {
 
             console.log(`Spoilers are ${spoilersOption ? 'allowed' : 'disallowed'}!`);
 
-            new Promise(() => LogCommand(context, command, null));
+            LogCommand(context, command, null).catch(console.error);
             
             if (subCommand === 'mission') {
                 let results = [GenerateScenario(unofficial, null, null, spoilersOption)];
