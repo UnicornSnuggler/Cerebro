@@ -1,28 +1,25 @@
 const { ALL, OFFICIAL } = require('../constants');
 const { PackEntity } = require('../models/packEntity');
-const { CreateDocumentStore, DeriveDatabase } = require('../utilities/documentStoreHelper');
+const { LoadCollectionEntities, ApplyCollectionChange } = require('../utilities/mongoHelper');
+const { SafeRegex } = require('../utilities/searchHelper');
 
 class PackDao {
     constructor() { }
-
-    static store = CreateDocumentStore(DeriveDatabase(PackEntity.DATABASE_SUFFIX)).initialize();
 
     static PACKS = [];
 
     static async RetrieveAllPacks() {
         console.log(`Starting to load packs from the database...`);
-        
-        this.PACKS = [];
 
-        let documents = await this.store.openSession().query({ indexName: `${ALL}${PackEntity.COLLECTION}` }).all();
-
-        for (let document of documents) {
-            this.PACKS.push(new PackEntity(document));
-        }
+        this.PACKS = await LoadCollectionEntities(PackEntity.COLLECTION, PackEntity);
 
         console.log(` - Found ${this.PACKS.filter(x => x.Official).length} official packs in the database...`);
         console.log(` - Found ${this.PACKS.filter(x => !x.Official).length} unofficial packs in the database...`);
         console.log(`Loaded ${this.PACKS.length} total packs from the database!\n`);
+    }
+
+    static HandleChange(change) {
+        return ApplyCollectionChange(this.PACKS, PackEntity, change);
     }
 
     static RetrieveByNameLocally(terms, origin = ALL) {
@@ -37,40 +34,24 @@ class PackDao {
     }
 
     static async RetrieveWithFilters(origin = ALL, id = null, incomplete = null, name = null) {
-        const session = this.store.openSession();
-        let query = session.query({ indexName: `${ALL}${PackEntity.COLLECTION}` });
-        
-        let results = [];
-
-        if (origin !== ALL) {            
-            query = query.whereEquals('Official', origin === OFFICIAL);
-        }
-        
-        if (id) {
-            query = query.openSubclause()
-                .whereRegex('id()', id)
-                .closeSubclause();
+        if (this.PACKS.length === 0) {
+            await this.RetrieveAllPacks();
         }
 
-        if (incomplete) {
-            query = query.openSubclause()
-                .whereEquals('Incomplete', incomplete)
-                .closeSubclause();
-        }
+        const idRegex = id ? SafeRegex(id, 'i') : null;
+        const nameRegex = name ? SafeRegex(name, 'i') : null;
+        const hasIncompleteFilter = incomplete !== null && incomplete !== undefined;
+        const expectedIncomplete = typeof incomplete === 'string'
+            ? incomplete.toLowerCase() === 'true'
+            : Boolean(incomplete);
 
-        if (name) {
-            query = query.openSubclause()
-                .whereRegex('Name', name)
-                .closeSubclause();
-        }
-
-        let documents = await query.all();
-
-        for (let document of documents) {
-            results.push(new PackEntity(document));
-        }
-
-        return results;
+        return this.PACKS.filter(pack => {
+            if (origin !== ALL && pack.Official !== (origin === OFFICIAL)) return false;
+            if (idRegex && !idRegex.test(pack.Id ?? '')) return false;
+            if (hasIncompleteFilter && Boolean(pack.Incomplete) !== expectedIncomplete) return false;
+            if (nameRegex && !nameRegex.test(pack.Name ?? '')) return false;
+            return true;
+        });
     }
 }
 

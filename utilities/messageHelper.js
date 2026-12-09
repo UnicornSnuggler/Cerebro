@@ -1,4 +1,4 @@
-const { PermissionsBitField, EmbedBuilder, ActionRowBuilder, ComponentType, RESTJSONErrorCodes } = require("discord.js");
+const { PermissionsBitField, EmbedBuilder, ActionRowBuilder, ComponentType, RESTJSONErrorCodes, MessageFlags } = require("discord.js");
 const { COLORS, PRODUCTION_BOT, WIZARD, ACOLYTE, INTERACT_APOLOGY, LOAD_APOLOGY, SELECT_TIMEOUT, SECOND_MILLIS } = require("../constants");
 const { ConfigurationDao } = require("../dao/configurationDao");
 const { ReportError } = require("./errorHelper");
@@ -135,20 +135,36 @@ let RemoveComponents = exports.RemoveComponents = async function(message, embedC
     }
 }
 
+async function replyAndResolveMessage(context, options, ephemeral = false) {
+    const isInteraction = typeof context.isRepliable === 'function' && context.isRepliable();
+    const payload = {
+        ...options,
+        allowedMentions: {
+            repliedUser: false
+        },
+        failIfNotExists: false
+    };
+
+    if (isInteraction) {
+        if (ephemeral) {
+            payload.flags = MessageFlags.Ephemeral;
+        }
+        payload.withResponse = true;
+        const response = await context.reply(payload);
+        return response?.resource?.message ?? await context.fetchReply();
+    }
+
+    return await context.reply(payload);
+}
+
 let SendContentAsEmbed = exports.SendContentAsEmbed = async function(context, content, components = null, ephemeral = false) {
     try {
         let embed = CreateEmbed(content);
 
-        return await context.reply({
-            allowedMentions: {
-                repliedUser: false
-            },
+        return await replyAndResolveMessage(context, {
             components: components,
-            embeds: [embed],
-            ephemeral: ephemeral,
-            fetchReply: true,
-            failIfNotExists: false
-        });
+            embeds: [embed]
+        }, ephemeral);
     }
     catch (e) {
         ReportError(context, e);
@@ -158,14 +174,7 @@ let SendContentAsEmbed = exports.SendContentAsEmbed = async function(context, co
 
 exports.SendMessageWithOptions = async function(context, options, ephemeral = false) {
     try {
-        options.allowedMentions = {
-            repliedUser: false
-        };
-        options.ephemeral = ephemeral;
-        options.fetchReply = true;
-        options.failIfNotExists = false;
-
-        return await context.reply(options);
+        return await replyAndResolveMessage(context, options, ephemeral);
     }
     catch (e) {
         ReportError(context, e);
@@ -231,7 +240,7 @@ exports.PromptSelection = async function({
                     let userId = GetUserIdFromContext(context);
 
                     if (i.user.id !== userId) {
-                        await i.reply({ embeds: [CreateEmbed(INTERACT_APOLOGY)], ephemeral: true });
+                        await i.reply({ embeds: [CreateEmbed(INTERACT_APOLOGY)], flags: MessageFlags.Ephemeral });
                         return;
                     }
 

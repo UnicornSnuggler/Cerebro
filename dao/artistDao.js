@@ -1,47 +1,37 @@
-const { ALL } = require('../constants');
 const { ArtistEntity } = require('../models/artistEntity');
-const { CreateDocumentStore, DeriveDatabase } = require('../utilities/documentStoreHelper');
+const { LoadCollectionEntities, ApplyCollectionChange } = require('../utilities/mongoHelper');
+const { SafeRegex } = require('../utilities/searchHelper');
 
 class ArtistDao {
     constructor() { }
-
-    static store = CreateDocumentStore(DeriveDatabase(ArtistEntity.DATABASE_SUFFIX)).initialize();
 
     static ARTISTS = [];
 
     static async UpdateArtistList() {
         console.log(`Starting to load artists from the database...`);
 
-        this.ARTISTS = await this.RetrieveWithFilters();
+        this.ARTISTS = await LoadCollectionEntities(ArtistEntity.COLLECTION, ArtistEntity);
 
         console.log(`Loaded ${this.ARTISTS.length} total artists from the database!\n`);
     }
 
+    static HandleChange(change) {
+        return ApplyCollectionChange(this.ARTISTS, ArtistEntity, change);
+    }
+
     static async RetrieveWithFilters(id = null, name = null) {
-        const session = this.store.openSession();
-        let query = session.query({ indexName: `${ALL}${ArtistEntity.COLLECTION}` });
-        
-        let results = [];
-
-        if (id) {
-            query = query.openSubclause()
-                .whereRegex('id()', id)
-                .closeSubclause();
+        if (this.ARTISTS.length === 0) {
+            await this.UpdateArtistList();
         }
 
-        if (name) {
-            query = query.openSubclause()
-                .whereRegex('Name', name)
-                .closeSubclause();
-        }
+        const idRegex = id ? SafeRegex(id, 'i') : null;
+        const nameRegex = name ? SafeRegex(name, 'i') : null;
 
-        let documents = await query.all();
-
-        for (let document of documents) {
-            results.push(new ArtistEntity(document));
-        }
-
-        return results;
+        return this.ARTISTS.filter(artist => {
+            if (idRegex && !idRegex.test(artist.Id ?? '')) return false;
+            if (nameRegex && !nameRegex.test(artist.Name ?? '')) return false;
+            return true;
+        });
     }
 }
 

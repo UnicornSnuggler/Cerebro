@@ -1,4 +1,4 @@
-const { SlashCommandBuilder, spoiler } = require('discord.js');
+const { SlashCommandBuilder, spoiler, MessageFlags } = require('discord.js');
 const { COLORS, MASOCHIST, WIZARD, ACOLYTE, MOJOMANIA } = require('../constants');
 const { ConfigurationDao } = require('../dao/configurationDao');
 const { PackDao } = require('../dao/packDao');
@@ -217,7 +217,7 @@ module.exports = {
                     
                     await context.reply({
                         embeds:[replyEmbed],
-                        ephemeral: true,
+                        flags: MessageFlags.Ephemeral,
                         failIfNotExists: false
                     });
 
@@ -286,7 +286,7 @@ module.exports = {
                     
                     await context.reply({
                         embeds:[replyEmbed],
-                        ephemeral: true,
+                        flags: MessageFlags.Ephemeral,
                         failIfNotExists: false
                     });
     
@@ -388,7 +388,7 @@ module.exports = {
                     
                     await context.reply({
                         embeds:[replyEmbed],
-                        ephemeral: true,
+                        flags: MessageFlags.Ephemeral,
                         failIfNotExists: false
                     });
     

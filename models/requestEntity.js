@@ -1,7 +1,7 @@
 const { BaseEntity } = require('./baseEntity');
 
 class RequestEntity extends BaseEntity {
-    static DATABASE_SUFFIX = 'requests';
+    static COLLECTION = 'requests';
 
     constructor (document) {
         super(document);

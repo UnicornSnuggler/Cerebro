@@ -1,8 +1,7 @@
 const { BaseEntity } = require('./baseEntity');
 
 class FormattingEntity extends BaseEntity {
-    static DATABASE_SUFFIX = 'formattings';
-    static COLLECTION = 'generalformattings';
+    static COLLECTION = 'formattings';
 
     constructor (document) {
         super(document);

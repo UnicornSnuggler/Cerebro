@@ -1,35 +1,38 @@
 const { ALL, OFFICIAL } = require('../constants');
 const { SetEntity } = require('../models/setEntity');
-const { CreateDocumentStore, DeriveDatabase } = require('../utilities/documentStoreHelper');
+const { LoadCollectionEntities, ApplyCollectionChange } = require('../utilities/mongoHelper');
+const { SafeRegex } = require('../utilities/searchHelper');
 
 class SetDao {
     constructor() { }
 
-    static store = CreateDocumentStore(DeriveDatabase(SetEntity.DATABASE_SUFFIX)).initialize();
-
     static SETS = [];
     static CAMPAIGN_SET_IDS = [];
 
+    static RefreshDerivedLists() {
+        this.CAMPAIGN_SET_IDS = this.SETS
+            .filter(set => set.Type === 'Campaign Set')
+            .map(set => set.Id);
+    }
+
     static async RetrieveAllSets() {
         console.log(`Starting to load sets from the database...`);
-        
-        this.SETS = [];
 
-        let documents = await this.store.openSession().query({ indexName: `${ALL}${SetEntity.COLLECTION}` }).all();
-
-        for (let document of documents) {      
-            let set = new SetEntity(document);
-            this.SETS.push(set);
-
-            if (set.Type === 'Campaign Set') {
-                this.CAMPAIGN_SET_IDS.push(set.Id);
-            }
-        }
+        this.SETS = await LoadCollectionEntities(SetEntity.COLLECTION, SetEntity);
+        this.RefreshDerivedLists();
 
         console.log(` - Found ${this.SETS.filter(x => x.Official).length} official sets in the database...`);
         console.log(` - Found ${this.SETS.filter(x => !x.Official).length} unofficial sets in the database...`);
         console.log(` - Discovered ${this.CAMPAIGN_SET_IDS.length} campaign sets among the results...`);
         console.log(`Loaded ${this.SETS.length} total sets from the database!\n`);
+    }
+
+    static HandleChange(change) {
+        const changed = ApplyCollectionChange(this.SETS, SetEntity, change);
+        if (changed) {
+            this.RefreshDerivedLists();
+        }
+        return changed;
     }
 
     static RetrieveByNameLocally(terms, origin = ALL) {
@@ -43,41 +46,22 @@ class SetDao {
         return results;
     }
 
-    static async RetrieveWithFilters(origin = ALL, filters) {
-        const session = this.store.openSession();
-        let query = session.query({ indexName: `${ALL}${SetEntity.COLLECTION}` });
-        
-        let results = [];
-
-        if (origin !== ALL) {            
-            query = query.whereEquals('Official', origin === OFFICIAL);
-        }
-        
-        if (filters.hasOwnProperty('id')) {
-            query = query.openSubclause()
-                .whereRegex('id()', filters.id)
-                .closeSubclause();
+    static async RetrieveWithFilters(origin = ALL, filters = {}) {
+        if (this.SETS.length === 0) {
+            await this.RetrieveAllSets();
         }
 
-        if (filters.hasOwnProperty('name')) {
-            query = query.openSubclause()
-                .whereRegex('Name', filters.name)
-                .closeSubclause();
-        }
+        const idRegex = filters.hasOwnProperty('id') ? SafeRegex(filters.id, 'i') : null;
+        const nameRegex = filters.hasOwnProperty('name') ? SafeRegex(filters.name, 'i') : null;
+        const typeRegex = filters.hasOwnProperty('type') ? SafeRegex(filters.type, 'i') : null;
 
-        if (filters.hasOwnProperty('type')) {
-            query = query.openSubclause()
-                .whereRegex('Type', filters.type)
-                .closeSubclause();
-        }
-
-        let documents = await query.all();
-
-        for (let document of documents) {
-            results.push(new SetEntity(document));
-        }
-
-        return results;
+        return this.SETS.filter(set => {
+            if (origin !== ALL && set.Official !== (origin === OFFICIAL)) return false;
+            if (idRegex && !idRegex.test(set.Id ?? '')) return false;
+            if (nameRegex && !nameRegex.test(set.Name ?? '')) return false;
+            if (typeRegex && !typeRegex.test(set.Type ?? '')) return false;
+            return true;
+        });
     }
 }
 

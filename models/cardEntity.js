@@ -1,7 +1,6 @@
 const { BaseAuthoredEntity } = require('./baseAuthoredEntity');
 
 class CardEntity extends BaseAuthoredEntity {
-    static DATABASE_SUFFIX = 'cards';
     static COLLECTION = 'cards';
 
     constructor (document) {

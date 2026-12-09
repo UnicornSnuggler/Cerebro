@@ -1,12 +1,14 @@
-require('dotenv').config()
+const path = require('path');
+require('dotenv').config({ path: path.resolve(__dirname, '../.env') });
 const { Routes, REST } = require('discord.js');
 const fs = require('fs');
 
 const globalCommands = [];
-const globalCommandFiles = fs.readdirSync('./global_commands').filter(file => file.endsWith('.js'));
+const commandsDir = path.resolve(__dirname, '../global_commands');
+const globalCommandFiles = fs.readdirSync(commandsDir).filter(file => file.endsWith('.js'));
 
 for (const globalCommandFile of globalCommandFiles) {
-	const globalCommand = require(`./global_commands/${globalCommandFile}`);
+	const globalCommand = require(path.join(commandsDir, globalCommandFile));
 	globalCommands.push(globalCommand.data.toJSON());
 }
 

@@ -1,4 +1,4 @@
-const { italic, bold, escapeMarkdown, ActionRowBuilder, ButtonBuilder, ButtonStyle, StringSelectMenuBuilder, AttachmentBuilder, EmbedBuilder, ComponentType } = require('discord.js');
+const { italic, bold, escapeMarkdown, ActionRowBuilder, ButtonBuilder, ButtonStyle, StringSelectMenuBuilder, AttachmentBuilder, EmbedBuilder, ComponentType, MessageFlags } = require('discord.js');
 const { PackDao } = require('../dao/packDao');
 const { RuleDao } = require('../dao/ruleDao');
 const { ConfigurationDao } = require('../dao/configurationDao');
@@ -580,7 +580,7 @@ const Imbibe = exports.Imbibe = function(context, card, currentArtStyle, current
 
                     Imbibe(context, nextCard, nextArtStyle, nextFace, nextElement, nextCollection, nextRulesToggle, nextArtToggle, nextMessage, nextSpoilerToggle);
                 }
-                else i.reply({embeds: [CreateEmbed(INTERACT_APOLOGY)], ephemeral: true});
+                else i.reply({embeds: [CreateEmbed(INTERACT_APOLOGY)], flags: MessageFlags.Ephemeral});
             });
 
             collector.on('end', async (i, reason) => {
@@ -675,7 +675,6 @@ let QueueCompiledResult = exports.QueueCompiledResult = async function(context, 
             components: overload ? [navigationRow] : [],
             embeds: [],
             files: attachments,
-            fetchReply: true,
             failIfNotExists: false
         };
 
@@ -739,7 +738,7 @@ let QueueCompiledResult = exports.QueueCompiledResult = async function(context, 
 
                     QueueCompiledResult(context, cards, message, missing, nextPageNumber);
                 }
-                else i.reply({embeds: [CreateEmbed(INTERACT_APOLOGY)], ephemeral: true});
+                else i.reply({embeds: [CreateEmbed(INTERACT_APOLOGY)], flags: MessageFlags.Ephemeral});
             });
 
             collector.on('end', async (i, reason) => {
