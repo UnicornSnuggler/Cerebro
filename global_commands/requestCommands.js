@@ -1,4 +1,4 @@
-const { SlashCommandBuilder } = require('discord.js');
+const { SlashCommandBuilder, MessageFlags } = require('discord.js');
 const { LogCommand } = require('../utilities/logHelper');
 const { CreateEmbed, Authorized } = require('../utilities/messageHelper');
 const { DAY_MILLIS, COLORS } = require('../constants');
@@ -90,14 +90,19 @@ module.exports = {
 
                 const embed = BuildRequestListEmbed(requests, typeOption, scopeOption);
 
-                await context.reply({
+                const replyOptions = {
                     embeds: [embed],
-                    ephemeral: moderator || scopeOption !== 'all',
                     failIfNotExists: false
-                });
+                };
+
+                if (moderator || scopeOption !== 'all') {
+                    replyOptions.flags = MessageFlags.Ephemeral;
+                }
+
+                await context.reply(replyOptions);
             }
             else if (subCommand === 'new') {
-                await context.deferReply({ephemeral: true});
+                await context.deferReply({ flags: MessageFlags.Ephemeral });
 
                 let requests = await RequestDao.RetrieveRequestsByUserId(context.user.id, 'all');
                 
@@ -108,8 +113,7 @@ module.exports = {
                         let replyEmbed = CreateEmbed('Because one of your previous requests was flagged as inappropriate, improper, or otherwise unsavory, you are banned from making future requests.\n\nYou may appeal this decision if you feel an error was made.', COLORS.Aggression);
 
                         await context.editReply({
-                            embeds: [replyEmbed],
-                            ephemeral: true
+                            embeds: [replyEmbed]
                         });
 
                         return;
@@ -118,8 +122,7 @@ module.exports = {
                         let replyEmbed = CreateEmbed('You cannot make another request until your previously submitted request is approved or has been pending for 24 hours.', COLORS.Justice);
 
                         await context.editReply({
-                            embeds: [replyEmbed],
-                            ephemeral: true
+                            embeds: [replyEmbed]
                         });
 
                         return;
@@ -136,12 +139,11 @@ module.exports = {
                 let replyEmbed = CreateEmbed(context.guildId ? 'Check your DMs!' : 'Subroutine initiated!');
 
                 await context.editReply({
-                    embeds: [replyEmbed],
-                    ephemeral: true
+                    embeds: [replyEmbed]
                 });
             }
             else if (subCommand === 'review') {
-                await context.deferReply({ephemeral: true});
+                await context.deferReply({ flags: MessageFlags.Ephemeral });
 
                 let requests = await RequestDao.RetrieveRequestById(idOption);
 
@@ -150,8 +152,7 @@ module.exports = {
                         let replyEmbed = CreateEmbed('Multiple requests with the provided ID were found...');
         
                         await context.editReply({
-                            embeds: [replyEmbed],
-                            ephemeral: true
+                            embeds: [replyEmbed]
                         });
 
                         return;
@@ -163,16 +164,14 @@ module.exports = {
                     let replyEmbed = CreateEmbed(context.guildId ? 'Check your DMs!' : 'Subroutine initiated!');
     
                     await context.editReply({
-                        embeds: [replyEmbed],
-                        ephemeral: true
+                        embeds: [replyEmbed]
                     });
                 }
                 else {
                     let replyEmbed = CreateEmbed('No request with the provided ID was found...');
     
                     await context.editReply({
-                        embeds: [replyEmbed],
-                        ephemeral: true
+                        embeds: [replyEmbed]
                     });
                 }
             }

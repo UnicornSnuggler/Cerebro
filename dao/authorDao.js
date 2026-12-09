@@ -1,26 +1,22 @@
 const { AuthorEntity } = require('../models/authorEntity');
-const { CreateDocumentStore, DeriveDatabase } = require('../utilities/documentStoreHelper');
+const { LoadCollectionEntities, ApplyCollectionChange } = require('../utilities/mongoHelper');
 
 class AuthorDao {
     constructor() { }
-
-    static store = CreateDocumentStore(DeriveDatabase(AuthorEntity.DATABASE_SUFFIX)).initialize();
 
     static AUTHORS = [];
 
     static async RetrieveAllAuthors() {
         console.log(`Starting to load authors from the database...`);
-        
-        this.AUTHORS = [];
 
-        let documents = await this.store.openSession().query({ indexName: `all${AuthorEntity.COLLECTION}` }).all();
+        this.AUTHORS = await LoadCollectionEntities(AuthorEntity.COLLECTION, AuthorEntity);
 
-        for (let document of documents) {
-            this.AUTHORS.push(new AuthorEntity(document));
-        }
-
-        console.log(` - Found ${documents.length} authors in the database...`);
+        console.log(` - Found ${this.AUTHORS.length} authors in the database...`);
         console.log(`Loaded ${this.AUTHORS.length} total authors from the database!\n`);
+    }
+
+    static HandleChange(change) {
+        return ApplyCollectionChange(this.AUTHORS, AuthorEntity, change);
     }
 }
 

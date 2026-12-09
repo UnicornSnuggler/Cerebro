@@ -1,89 +1,119 @@
 const { GroupDao } = require('./groupDao');
 const { CardEntity } = require('../models/cardEntity');
 const { NavigationCollection } = require('../models/navigationCollection');
-const { GetBaseId, ShareFaces, ShareGroups, BuildCollectionFromBatch, IsCampaignCard } = require('../utilities/cardHelper');
-const { CreateDocumentStore, DeriveDatabase } = require('../utilities/documentStoreHelper');
-const { OFFICIAL, ALL, FILTERS } = require('../constants');
-const { EscapeRegex } = require('../utilities/stringHelper');
+const { GetBaseId, BuildCollectionFromBatch } = require('../utilities/cardHelper');
+const { GetMongoCollection, LoadCollectionEntities, ApplyCollectionChange, MONGO_DATABASE } = require('../utilities/mongoHelper');
+const { IndexCard, CreateCardFuse, SearchCardsByName, FilterCards, EvaluateAdvancedQueryLanguage, SafeRegex } = require('../utilities/searchHelper');
 const { SetDao } = require('./setDao');
 
-// Deprecated, but retaining for historical reference
-const TrimDuplicates = function(cards) {
-    let results = [];
-
-    cards.sort((a, b) => {
-        let compare = a.Name.localeCompare(b.Name);
-
-        if (compare != 0) return compare;
-        else {
-            compare = a.Subname && b.Subname ? a.Subname.localeCompare(b.Subname) : 0;
-            
-            if (compare != 0) return compare;
-            else return a.Id.localeCompare(b.Id);
-        }
-    });
-
-    for (let card of cards) {
-        if (!results.some(x => ((!['Hero', 'Alter-Ego'].includes(x.Type) || x.Subname) && ShareFaces(card, x)) || ShareGroups(card, x))) {
-            results.push(card);
-        }
-    }
-
-    return results;
-}
+const FUSE_REBUILD_DEBOUNCE_MS = 1500;
 
 class CardDao {
     constructor() {}
 
-    static store = CreateDocumentStore(DeriveDatabase(CardEntity.DATABASE_SUFFIX)).initialize();
+    static CARDS = [];
+    static INDEXED_CARDS = [];
+    static CARD_MAP = new Map();
+    static CARD_FUSE = null;
+    static _rebuildTimer = null;
+
+    static async RetrieveAllCards() {
+        console.log(`Starting to load cards from the database...`);
+
+        this.CARDS = await LoadCollectionEntities(CardEntity.COLLECTION, CardEntity);
+        this.RebuildIndexes();
+
+        console.log(` - Found ${this.CARDS.filter(x => x.Official).length} official cards in the database...`);
+        console.log(` - Found ${this.CARDS.filter(x => !x.Official).length} unofficial cards in the database...`);
+        console.log(`Loaded ${this.CARDS.length} total cards from the database!\n`);
+    }
+
+    static RebuildIndexes() {
+        this.CARD_MAP = new Map();
+        this.INDEXED_CARDS = [];
+
+        for (const card of this.CARDS) {
+            this.CARD_MAP.set(card.Id, card);
+            this.INDEXED_CARDS.push(IndexCard(card));
+        }
+
+        this.CARD_FUSE = CreateCardFuse(this.INDEXED_CARDS);
+    }
+
+    static ScheduleFuseRebuild() {
+        if (this._rebuildTimer) {
+            clearTimeout(this._rebuildTimer);
+        }
+
+        this._rebuildTimer = setTimeout(() => {
+            this._rebuildTimer = null;
+            this.CARD_FUSE = CreateCardFuse(this.INDEXED_CARDS);
+        }, FUSE_REBUILD_DEBOUNCE_MS);
+        this._rebuildTimer.unref?.();
+    }
+
+    static HandleChange(change) {
+        const changed = ApplyCollectionChange(this.CARDS, CardEntity, change);
+        if (!changed) return false;
+
+        const id = change.documentKey?._id;
+        const idx = this.INDEXED_CARDS.findIndex(entry => entry.card.Id === id);
+
+        if (change.operationType === 'delete' || !change.fullDocument || change.fullDocument.Deleted === true) {
+            this.CARD_MAP.delete(id);
+            if (idx !== -1) this.INDEXED_CARDS.splice(idx, 1);
+        }
+        else {
+            const card = this.CARDS.find(c => c.Id === id);
+            this.CARD_MAP.set(id, card);
+            const indexed = IndexCard(card);
+            if (idx !== -1) this.INDEXED_CARDS[idx] = indexed;
+            else this.INDEXED_CARDS.push(indexed);
+        }
+
+        this.ScheduleFuseRebuild();
+        return true;
+    }
+
+    static async EnsureLoaded() {
+        if (this.CARDS.length === 0) {
+            await this.RetrieveAllCards();
+        }
+    }
 
     static async AddQuery(card) {
-        let session = this.store.openSession();
-        let cardEntity = await session.load(card.Id);
+        const collection = await GetMongoCollection(MONGO_DATABASE, CardEntity.COLLECTION);
+        await collection.updateOne({ _id: card.Id }, { $inc: { Queries: 1 } });
 
-        cardEntity.Queries += 1;
-
-        await session.saveChanges();
+        const cached = this.CARD_MAP.get(card.Id);
+        if (cached) {
+            cached.Queries = (cached.Queries ?? 0) + 1;
+        }
     }
 
     static async FindFaces(card) {
+        await this.EnsureLoaded();
+
         let baseId = GetBaseId(card);
 
         if (card.Id.length === baseId.length) return null;
 
-        let index = `${ALL}${CardEntity.COLLECTION}`;
-
-        let results = [];
-
-        let documents = await this.store.openSession().query({ indexName: index })
-            .whereEquals('Official', card.Official)
-            .andAlso()
-            .whereRegex('id()', baseId)
-            .orderBy('id()').all();
-
-        for (let document of documents) {
-            results.push(new CardEntity(document));
-        }
+        let results = this.CARDS
+            .filter(x => x.Official === card.Official && (x.Id ?? '').includes(baseId))
+            .sort((a, b) => (a.Id ?? '').localeCompare(b.Id ?? ''));
 
         return results.length > 1 ? results : null;
     }
 
     static async FindElements(card) {
+        await this.EnsureLoaded();
+
         if (!card.GroupId) return null;
 
-        let index = `${ALL}${CardEntity.COLLECTION}`;
-
-        let results = [];
-
-        let documents = await this.store.openSession().query({ indexName: index })
-            .whereEquals('Official', card.Official)
-            .andAlso()
-            .whereRegex('GroupId', card.GroupId)
-            .orderBy('id()').all();
-
-        for (let document of documents) {
-            results.push(new CardEntity(document));
-        }
+        let groupRegex = SafeRegex(card.GroupId, 'i');
+        let results = this.CARDS
+            .filter(x => x.Official === card.Official && x.GroupId && groupRegex.test(x.GroupId))
+            .sort((a, b) => (a.Id ?? '').localeCompare(b.Id ?? ''));
 
         return results.length > 1 ? results : null;
     }
@@ -94,7 +124,7 @@ class CardDao {
         if (card.GroupId) {
             let group = GroupDao.GROUPS.find(x => x.Id === card.GroupId);
 
-            collection.tag = group.Type === 'Composition' ? 'Component' : 'Stage';
+            collection.tag = group?.Type === 'Composition' ? 'Component' : 'Stage';
 
             let elements = await this.FindElements(card);
             
@@ -116,7 +146,7 @@ class CardDao {
                 
                 let currentElement = collection.elements.find(x => x.cardId === card.Id);
 
-                if (currentElement.faces) collection.faces = currentElement.faces;
+                if (currentElement?.faces) collection.faces = currentElement.faces;
 
                 return collection;
             }
@@ -152,131 +182,30 @@ class CardDao {
     }
 
     static async RetrieveByName(terms, origin) {
-        const session = this.store.openSession();
+        await this.EnsureLoaded();
 
-        terms = terms.toLowerCase();
-
-        let wildcard = terms.includes('*');
-
-        let index = `${ALL}${CardEntity.COLLECTION}`;
-        let convertedQuery = terms.normalize('NFD').replace(/[\u0300-\u036f]/gmi, '').toLowerCase();
-        let tokenizedQuery = convertedQuery.replace(/[^a-z0-9 -]/gmi, '').replace(/[-]/gmi, ' ');
-        let strippedQuery = convertedQuery.replace(/[^a-z0-9]/gmi, '');
-        
-        let query;
-        let documents = [];
-
-        if (!wildcard) {
-            query = session.query({ indexName: index });
-
-            if (origin !== ALL) query.whereEquals('Official', origin === OFFICIAL).andAlso();
-
-            query = query.openSubclause()
-                .search('ArtificialIds', convertedQuery, 'AND').orElse()
-                .search('Name', convertedQuery, 'AND').orElse()
-                .search('TokenizedName', tokenizedQuery, 'AND').orElse()
-                .search('StrippedName', strippedQuery, 'AND').orElse()
-                .search('Subname', convertedQuery, 'AND').orElse()
-                .search('TokenizedSubname', tokenizedQuery, 'AND').orElse()
-                .search('StrippedSubname', strippedQuery, 'AND')
-                .closeSubclause();
-
-            documents = await query.all();
-        }
-
-        if (documents.length === 0 && !wildcard) {
-            query = session.query({ indexName: index });
-
-            if (origin !== ALL) query.whereEquals('Official', origin === OFFICIAL).andAlso();
-
-            query = query.openSubclause()
-                .whereLucene('TokenizedName', tokenizedQuery).orElse()
-                .whereLucene('StrippedName', strippedQuery).orElse()
-                .whereLucene('TokenizedSubname', tokenizedQuery).orElse()
-                .whereLucene('StrippedSubname', strippedQuery)
-                .closeSubclause();
-
-            documents = await query.all();
-        }
-        
-        if (documents.length === 0) {
-            query = session.query({ indexName: index });
-
-            if (origin !== ALL) query.whereEquals('Official', origin === OFFICIAL).andAlso();
-
-            query = query.openSubclause()
-                .whereRegex('TokenizedName', tokenizedQuery).orElse()
-                .whereRegex('StrippedName', strippedQuery).orElse()
-                .whereRegex('TokenizedSubname', tokenizedQuery).orElse()
-                .whereRegex('StrippedSubname', strippedQuery)
-                .closeSubclause();
-
-            documents = await query.all();
-        }
-
-        if (documents.length === 0) {
-            query = session.query({ indexName: index });
-
-            if (origin !== ALL) query.whereEquals('Official', origin === OFFICIAL).andAlso();
-
-            query = query.openSubclause()
-                .whereEquals('Name', convertedQuery).fuzzy(0.70).orElse()
-                .whereEquals('TokenizedName', tokenizedQuery).fuzzy(0.70).orElse()
-                .whereEquals('StrippedName', strippedQuery).fuzzy(0.70).orElse()
-                .whereEquals('Subname', convertedQuery).fuzzy(0.70).orElse()
-                .whereEquals('TokenizedSubname', tokenizedQuery).fuzzy(0.70).orElse()
-                .whereEquals('StrippedSubname', strippedQuery).fuzzy(0.70)
-                .closeSubclause();
-
-            documents = await query.all();
-        }
-
-        if (documents.length > 0) {
-            let results = [];
-
-            for (let document of documents) {
-                results.push(new CardEntity(document));
-            }
-
-            results.sort(function(a, b) {
-                return (a.Id ?? '').localeCompare(b.Id ?? '');
-            });
-
-            let matches = results.filter(function(card) {
-                return card.Name.toLowerCase() === terms || (card.Subname != null && card.Subname.toLowerCase() === terms) || card.Id.toLowerCase() === terms;
-            });
-
-            return matches.length > 0 && !wildcard ? matches : results;
-        }
-
-        return [];
+        return SearchCardsByName(this.INDEXED_CARDS, this.CARD_FUSE, terms, origin);
     }
 
     static async RetrieveByCollection(collectionEntity, type) {
-        const session = this.store.openSession();
+        await this.EnsureLoaded();
 
-        let documents = await session.query({ indexName: `${ALL}${CardEntity.COLLECTION}` })
-            .whereEquals('Official', collectionEntity.Official)
-            .andAlso()
-            .search(`${type}Ids`, collectionEntity.Id, 'OR')
-            .all();
+        let idField = `${type}Id`;
+        let results = this.CARDS.filter(card =>
+            card.Official === collectionEntity.Official &&
+            (card.Printings ?? []).some(x => x[idField] === collectionEntity.Id)
+        );
 
-        if (documents.length > 0) {
-            documents.sort((a, b) => {
-                let artificialIdA = a.Printings.find(x => x[`${type}Id`] === collectionEntity.Id).ArtificialId;
-                let artificialIdB = b.Printings.find(x => x[`${type}Id`] === collectionEntity.Id).ArtificialId;
+        if (results.length > 0) {
+            results.sort((a, b) => {
+                let artificialIdA = a.Printings.find(x => x[idField] === collectionEntity.Id).ArtificialId;
+                let artificialIdB = b.Printings.find(x => x[idField] === collectionEntity.Id).ArtificialId;
 
                 if (artificialIdA > artificialIdB) return 1;
                 else if (artificialIdA < artificialIdB) return -1;
                 else return 0;
             });
 
-            let results = [];
-
-            for (let document of documents) {
-                results.push(new CardEntity(document));
-            }
-            
             return BuildCollectionFromBatch(results);
         }
         else {
@@ -285,281 +214,65 @@ class CardDao {
     }
 
     static async RetrieveByIdList(ids) {
-        const session = this.store.openSession();
-    
-        let documents = await session.query({ indexName: `${ALL}${CardEntity.COLLECTION}` })
-            .whereIn('id()', ids)
-            .all();
-    
-        if (documents.length > 0) {    
-            let results = [];
-    
-            for (let document of documents) {
-                results.push(new CardEntity(document));
-            }
+        await this.EnsureLoaded();
 
-            return results;
+        let results = [];
+
+        for (let id of ids) {
+            let card = this.CARD_MAP.get(id);
+            if (card) results.push(card);
         }
-        else return null;
+
+        return results.length > 0 ? results : null;
     }
 
     static async RetrieveRandomCard(encounter = false, classifications = null, omitIdentityLocking = false) {
-        const session = this.store.openSession();
+        await this.EnsureLoaded();
 
-        let query = session.query({ indexName: `${ALL}${CardEntity.COLLECTION}` })
-            .whereEquals('Official', true)
-            .andAlso()
-            .whereEquals('Incomplete', false)
-            .andAlso()
-            .not()
-            .whereIn('SetIds', SetDao.CAMPAIGN_SET_IDS)
-            .andAlso();
-        
-        if (encounter) {
-            query = query.whereEquals('Classification', 'Encounter');
-        }
-        else if (classifications) {
-            query = query.whereIn('Classification', classifications);
-        }
-        else {
-            query = query.whereNotEquals('Classification', 'Encounter');
-        }
+        const campaignSets = new Set(SetDao.CAMPAIGN_SET_IDS);
+        const identityLockRegex = /Play only if your identity has/i;
 
-        if (omitIdentityLocking) {
-            query = query.andAlso()
-                .not()
-                .whereRegex('Rules', 'Play only if your identity has');
-        }
+        const pool = this.CARDS.filter(card => {
+            if (!card.Official || card.Incomplete) return false;
+            if ((card.Printings ?? []).some(p => campaignSets.has(p.SetId))) return false;
 
-        let documents = await query.randomOrdering()
-            .take(1)
-            .all();
+            if (encounter) {
+                if (card.Classification !== 'Encounter') return false;
+            }
+            else if (classifications) {
+                if (!classifications.includes(card.Classification)) return false;
+            }
+            else {
+                if (card.Classification === 'Encounter') return false;
+            }
 
-        return new CardEntity(documents[0]);
+            if (omitIdentityLocking && identityLockRegex.test(card.Rules ?? '')) {
+                return false;
+            }
+
+            return true;
+        });
+
+        if (pool.length === 0) return null;
+
+        return pool[Math.floor(Math.random() * pool.length)];
     }
 
     static async RetrieveWithFilters(origin, author, boost, classification, cost, excludeCampaign, incomplete, pack, resource, set, text, traits, type) {
-        const session = this.store.openSession();
-        let query = session.query({ indexName: `${ALL}${CardEntity.COLLECTION}` });
+        await this.EnsureLoaded();
 
-        if (origin !== ALL) {            
-            query = query.whereEquals('Official', origin === OFFICIAL);
-        }
-
-        if (classification) {
-            if (classification === 'aspect') {
-                query = query.openSubclause()
-                    .not()
-                    .whereRegex('Classification', 'encounter')
-                    .andAlso()
-                    .not()
-                    .whereRegex('Classification', 'hero')
-                    .closeSubclause();
-            }
-            else if (classification === 'player') {
-                query = query.openSubclause()
-                    .not()
-                    .whereRegex('Classification', 'encounter')
-                    .closeSubclause();
-            }
-            else {
-                query = query.openSubclause()
-                    .whereRegex('Classification', classification)
-                    .closeSubclause();
-            }
-        }
-
-        if (author) {
-            query = query.openSubclause()
-                .whereRegex('AuthorId', author)
-                .closeSubclause();
-        }
-
-        if (boost) {
-            query = query.openSubclause()
-                .whereRegex('Boost', boost)
-                .closeSubclause();
-        }
-
-        if (cost) {
-            query = query.openSubclause()
-                .whereRegex('Cost', cost)
-                .closeSubclause();
-        }
-
-        if (incomplete) {
-            query = query.openSubclause()
-                .whereEquals('Incomplete', incomplete)
-                .closeSubclause();
-        }
-
-        if (pack) {
-            query = query.openSubclause();
-
-            for (let packId of pack) {
-                if (pack.indexOf(packId) === 0) {
-                    query = query.whereEquals('PackIds', packId);
-                }
-                else {
-                    query = query.orElse()
-                        .whereEquals('PackIds', packId);
-                }
-            }
-
-            query = query.closeSubclause();
-        }
-
-        if (resource) {
-            if (resource === 'none') {
-                query = query.openSubclause()
-                    .negateNext()
-                    .whereExists('Resource')
-                    .closeSubclause();
-            }
-            else {
-                query = query.openSubclause()
-                    .whereRegex('Resource', resource)
-                    .closeSubclause();
-            }
-        }
-
-        if (set) {
-            query = query.openSubclause();
-
-            for (let setId of set) {
-                if (set.indexOf(setId) === 0) {
-                    query = query.whereEquals('SetIds', setId);
-                }
-                else {
-                    query = query.orElse()
-                        .whereEquals('SetIds', setId);
-                }
-            }
-
-            query = query.closeSubclause();
-        }
-
-        if (text) {
-            let escapedTerms = EscapeRegex(text);
-
-            query = query.openSubclause()
-                .whereRegex('Rules', escapedTerms)
-                .orElse().whereRegex('Special', escapedTerms)
-                .closeSubclause();
-        }
-
-        if (traits) {
-            query = query.openSubclause();
-
-            for (let term of traits) {
-                let escapedTerm = EscapeRegex(term);
-                
-                if (term === traits[0]) {
-                    query = query.whereRegex('Traits', escapedTerm);
-                }
-                else {
-                    query = query.andAlso().whereRegex('Traits', escapedTerm);
-                }
-            }
-
-            query = query.closeSubclause();
-        }
-
-        if (type) {
-            query = query.openSubclause()
-                .whereRegex('Type', type)
-                .closeSubclause();
-        }
-    
-        let documents = await query.all();
-    
-        if (documents.length > 0) {
-            let results = [];
-    
-            for (let document of documents) {
-                let newCard = new CardEntity(document);
-                
-                if (!excludeCampaign || !IsCampaignCard(newCard)) results.push(newCard);
-            }
-
-            results.sort(function(a, b) {
-                return (a.Id ?? '').localeCompare(b.Id ?? '');
-            });
-
-            return results;
-        }
-        else return [];
+        return FilterCards(
+            this.INDEXED_CARDS,
+            { origin, author, boost, classification, cost, excludeCampaign, incomplete, pack, resource, set, text, traits, type },
+            SetDao.CAMPAIGN_SET_IDS
+        );
     }
 
     static async RetrieveWithAdvancedQueryLanguage(input) {
-        const session = this.store.openSession();
-        let query = session.query({ indexName: `${ALL}${CardEntity.COLLECTION}` });
+        await this.EnsureLoaded();
 
-        let replacements = {};
-
-        let convertedInput = input.toLowerCase().replaceAll(/(?<property>[a-z]+?):((?<!(?<!\\)\\)\"(?<query>.*?)(?<!(?<!\\)\\)\")/gmi, function(match, property, query) {
-            let key = `{${Object.keys(replacements).length}}`;
-            let convertedProperty = FILTERS.find(x => x.verbose === property || x.shorthand === property);
-            let formattedQuery = query.replaceAll(/(?<!(?<!\\)\\)\"/gmi, '');
-            
-            replacements[key] = {
-                property: convertedProperty.property,
-                query: formattedQuery
-            };
-    
-            return key;
-        });
-
-        for (let index = 0; index < convertedInput.length; index++) {
-            if (convertedInput[index] === '(') {
-                query = query.openSubclause(); 
-            }
-            else if (convertedInput[index] === ')') {
-                query = query.closeSubclause();
-            }
-            else if (convertedInput[index] === '&') {
-                query = query.andAlso();
-            }
-            else if (convertedInput[index] === '|') {
-                query = query.orElse();
-            }
-            else if (convertedInput[index] === '-') {
-                query = query.not();
-            }
-            else {
-                let endingIndex = convertedInput.indexOf('}', index);
-                let designation = convertedInput.substring(index, endingIndex + 1);
-                let entry = replacements[designation];
-
-                index = endingIndex;
-
-                if (!['PackIds', 'SetIds'].includes(entry.property)) {
-                    query = query.whereRegex(entry.property, entry.query);
-                }
-                else {
-                    query = query.whereEquals(entry.property, entry.query);
-                }
-            }
-        }
-
-        let documents = await query.all();
-    
-        if (documents.length > 0) {    
-            let results = [];
-    
-            for (let document of documents) {
-                results.push(new CardEntity(document));
-            }
-
-            results.sort(function(a, b) {
-                return (a.Id ?? '').localeCompare(b.Id ?? '');
-            });
-
-            return results;
-        }
-        else return [];
+        return EvaluateAdvancedQueryLanguage(this.INDEXED_CARDS, input);
     }
 }
-
 
 module.exports = { CardDao }

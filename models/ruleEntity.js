@@ -1,7 +1,6 @@
 const { BaseQualifiedEntity } = require('./baseQualifiedEntity');
 
 class RuleEntity extends BaseQualifiedEntity {
-    static DATABASE_SUFFIX = 'rules';
     static COLLECTION = 'rules';
 
     constructor (document) {

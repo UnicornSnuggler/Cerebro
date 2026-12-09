@@ -1,23 +1,16 @@
 require('dotenv').config()
-const { Client, Collection, GatewayIntentBits, Partials, ButtonBuilder, ButtonStyle, inlineCode, ComponentType } = require('discord.js');
-const { AuthorDao } = require('./dao/authorDao');
-const { FormattingDao } = require('./dao/formattingDao');
-const { GroupDao } = require('./dao/groupDao');
-const { PackDao } = require('./dao/packDao');
-const { RuleDao } = require('./dao/ruleDao');
-const { SetDao } = require('./dao/setDao');
+const { Client, Collection, GatewayIntentBits, Partials, inlineCode } = require('discord.js');
 const { ArtificialInteraction } = require('./models/artificialInteraction');
 const { SendContentAsEmbed, BuildSelectionPrompt, PromptSelection } = require('./utilities/messageHelper');
-const { DAY_MILLIS, SECOND_MILLIS, INTERACT_TIMEOUT, LOAD_APOLOGY } = require('./constants')
+const { DAY_MILLIS, SECOND_MILLIS, LOAD_APOLOGY } = require('./constants')
 const fs = require('fs');
 const { cardOfTheDayLoop } = require('./utilities/cardOfTheDayHelper');
-const { ConfigurationDao } = require('./dao/configurationDao');
 const { CardDao } = require('./dao/cardDao');
 const { ReportError } = require('./utilities/errorHelper');
 const { QueueCompiledResult, CreateSelectBox } = require('./utilities/cardHelper');
 const { LogCardResult, LogCommand } = require('./utilities/logHelper');
-const { ArtistDao } = require('./dao/artistDao');
 const { deckOfTheWeekLoop } = require('./utilities/deckOfTheWeekHelper');
+const { InitializeCachesAndWatchers, ShutdownCachesAndMongo } = require('./utilities/cacheHelper');
 
 const client = new Client({
     allowedMentions: { repliedUser: false },
@@ -59,14 +52,7 @@ function millisUntilMonday() {
 }
 
 client.on('ready', async () => {
-    await ArtistDao.UpdateArtistList();
-    await AuthorDao.RetrieveAllAuthors();
-    await FormattingDao.RetrieveAllFormattings();
-    await GroupDao.RetrieveAllGroups();
-    await PackDao.RetrieveAllPacks();
-    await RuleDao.RetrieveKeywordsAndSchemeIcons();
-    await SetDao.RetrieveAllSets();
-    await ConfigurationDao.RetrieveConfiguration();
+    await InitializeCachesAndWatchers();
 
     console.log(`Logged in as ${client.user.tag}!`);
 
@@ -304,5 +290,14 @@ const SelectBox = async function(context, cards) {
         return null;
     }
 }
+
+const shutdown = async () => {
+    await ShutdownCachesAndMongo();
+    client.destroy();
+    process.exit(0);
+};
+
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);
 
 client.login(process.env.discordToken);

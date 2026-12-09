@@ -1,7 +1,6 @@
 const { BaseEntity } = require('./baseEntity');
 
 class ArtistEntity extends BaseEntity {
-    static DATABASE_SUFFIX = 'collections';
     static COLLECTION = 'artists';
 
     constructor (document) {

@@ -1,25 +1,30 @@
-const { CreateDocumentStore, DeriveDatabase } = require('../utilities/documentStoreHelper');
+const { GetMongoCollection, MONGO_DATABASE } = require('../utilities/mongoHelper');
 
 class ConfigurationDao {
     constructor() { }
 
-    static store = CreateDocumentStore(DeriveDatabase('configurations')).initialize();
-
+    static COLLECTION = 'configurations';
     static CONFIGURATION = {};
 
     static async RetrieveConfiguration() {
         console.log(`Starting to load the primary configuration from the database...`);
-        
-        this.CONFIGURATION = {};
 
-        let documents = await this.store.openSession().query({ collection:'primary' }).all();
+        const collection = await GetMongoCollection(MONGO_DATABASE, this.COLLECTION);
+        const documents = await collection.find({ Deleted: { $ne: true } }).toArray();
 
-        for (let document of documents) {
-            this.CONFIGURATION = document;
-        }
+        this.CONFIGURATION = documents[0] ?? {};
 
         console.log(` - Found ${documents.length} configuration in the database...`);
         console.log(`Loaded the primary configuration from the database!\n`);
+    }
+
+    static HandleChange(change) {
+        if (change.operationType === 'delete' || !change.fullDocument || change.fullDocument.Deleted === true) {
+            this.CONFIGURATION = {};
+            return;
+        }
+
+        this.CONFIGURATION = change.fullDocument;
     }
 }
 

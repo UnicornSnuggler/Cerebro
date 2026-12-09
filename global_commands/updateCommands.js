@@ -1,12 +1,14 @@
 const { SlashCommandBuilder } = require('discord.js');
 const { ArtistDao } = require('../dao/artistDao');
 const { AuthorDao } = require('../dao/authorDao');
+const { CardDao } = require('../dao/cardDao');
 const { ConfigurationDao } = require('../dao/configurationDao');
 const { FormattingDao } = require('../dao/formattingDao');
 const { GroupDao } = require('../dao/groupDao');
 const { PackDao } = require('../dao/packDao');
 const { RuleDao } = require('../dao/ruleDao');
 const { SetDao } = require('../dao/setDao');
+const { LoadAllCaches } = require('../utilities/cacheHelper');
 const { ReportError } = require('../utilities/errorHelper');
 const { SendContentAsEmbed, Authorized } = require('../utilities/messageHelper');
 
@@ -22,6 +24,7 @@ module.exports = {
                     { name: 'All', value: 'all' },
                     { name: 'Artists', value: 'artists' },
                     { name: 'Authors', value: 'authors' },
+                    { name: 'Cards', value: 'cards' },
                     { name: 'Configuration', value: 'configuration' },
                     { name: 'Formattings', value: 'formattings' },
                     { name: 'Groups', value: 'groups' },
@@ -35,13 +38,7 @@ module.exports = {
         try {
             switch (context.options.getString('list')) {
                 case 'all':
-                    await ArtistDao.UpdateArtistList();
-                    await AuthorDao.RetrieveAllAuthors();
-                    await FormattingDao.RetrieveAllFormattings();
-                    await GroupDao.RetrieveAllGroups();
-                    await PackDao.RetrieveAllPacks();
-                    await RuleDao.RetrieveKeywordsAndSchemeIcons();
-                    await SetDao.RetrieveAllSets();
+                    await LoadAllCaches();
                     SendContentAsEmbed(context, 'All lists updated!', null, true);
                     break;
                 case 'artists':
@@ -51,6 +48,10 @@ module.exports = {
                 case 'authors':
                     await AuthorDao.RetrieveAllAuthors();
                     SendContentAsEmbed(context, 'Authors list updated!', null, true);
+                    break;
+                case 'cards':
+                    await CardDao.RetrieveAllCards();
+                    SendContentAsEmbed(context, 'Cards list updated!', null, true);
                     break;
                 case 'configuration':
                     await ConfigurationDao.RetrieveConfiguration();
@@ -69,7 +70,7 @@ module.exports = {
                     SendContentAsEmbed(context, 'Packs list updated!', null, true);
                     break;
                 case 'rules':
-                    await RuleDao.RetrieveKeywordsAndSchemeIcons();
+                    await RuleDao.RetrieveAllRules();
                     SendContentAsEmbed(context, 'Rules list updated!', null, true);
                     break;
                 case 'sets':

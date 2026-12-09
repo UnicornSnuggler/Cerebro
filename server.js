@@ -17,6 +17,7 @@ const { ObjectId } = require('mongodb/lib/bson');
 const { DeckEntity } = require('./models/deckEntity');
 const { DeckDao } = require('./dao/deckDao');
 const { IsCampaignCard } = require('./utilities/cardHelper');
+const { InitializeCachesAndWatchers, ShutdownCachesAndMongo } = require('./utilities/cacheHelper');
 
 const app = express();
 
@@ -185,7 +186,7 @@ function PasswordsMatch(expectedHash, providedHash) {
     return crypto.timingSafeEqual(expectedBuf, providedBuf);
 }
 
-// RavenDB endpoints
+// Catalog endpoints
 
 app.get('/artists', async function(req, res) {
     let id = RetrieveQueryParameter(req, 'id');
@@ -227,10 +228,6 @@ app.get('/cards', async function(req, res) {
     let cost = RetrieveQueryParameter(req, 'cost', false);
     let excludeCampaign = RetrieveQueryParameter(req, 'excludeCampaign');
 
-    if (excludeCampaign) {
-        await SetDao.RetrieveAllSets();
-    }
-
     let name = RetrieveQueryParameter(req, 'name');
     let resource = RetrieveQueryParameter(req, 'resource');
     let text = RetrieveQueryParameter(req, 'text');
@@ -241,7 +238,7 @@ app.get('/cards', async function(req, res) {
     let packIds = null;
     
     if (packOption) {
-        let packs = await PackDao.RetrieveWithFilters(origin, null, packOption);
+        let packs = await PackDao.RetrieveWithFilters(origin, null, null, packOption);
         packs = packs.concat(await PackDao.RetrieveWithFilters(origin, packOption, null));
         
         packIds = packs.map(x => x.Id);
@@ -644,9 +641,28 @@ app.all('*', function(req, res) {
         .end(JSON.stringify({ error: ERROR_MESSAGES[Math.floor(Math.random() * ERROR_MESSAGES.length)] }));
 });
 
-var server = app.listen(process.env.PORT || 80, '0.0.0.0', function() {
-    var host = server.address().address;
-    var port = server.address().port;
+async function startServer() {
+    await InitializeCachesAndWatchers();
 
-    console.log("API listening at %s:%s", host, port);
+    const server = app.listen(process.env.PORT || 80, '0.0.0.0', function() {
+        const host = server.address().address;
+        const port = server.address().port;
+
+        console.log("API listening at %s:%s", host, port);
+    });
+
+    const shutdown = async () => {
+        server.close(async () => {
+            await ShutdownCachesAndMongo();
+            process.exit(0);
+        });
+    };
+
+    process.on('SIGINT', shutdown);
+    process.on('SIGTERM', shutdown);
+}
+
+startServer().catch(err => {
+    console.error('Failed to start API server:', err);
+    process.exit(1);
 });

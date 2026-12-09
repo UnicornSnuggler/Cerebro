@@ -1,7 +1,7 @@
 const { BaseMongoEntity } = require('./baseMongoEntity');
 
 class DeckEntity extends BaseMongoEntity {
-    static DATABASE = 'cerebrodecks';
+    static DATABASE = 'cerebro';
     static COLLECTION = 'decks';
 
     constructor (document) {

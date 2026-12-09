@@ -1,8 +1,6 @@
 const { BaseEntity } = require('./baseEntity');
 
 class BaseLogEntity extends BaseEntity {
-    static DATABASE_SUFFIX = 'logs';
-
     constructor (document) {
         super(document);
 

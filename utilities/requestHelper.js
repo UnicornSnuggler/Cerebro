@@ -1,4 +1,4 @@
-const { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, ComponentType } = require('discord.js');
+const { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, ComponentType, MessageFlags } = require('discord.js');
 const { INTERACT_APOLOGY, TIMEOUT_APOLOGY, COLORS, WIZARD, PROMPT_TIMEOUT, MINUTE_MILLIS, PRODUCTION_BOT } = require("../constants");
 const { CreateEmbed, DirectMessageUser, RemoveComponents } = require("./messageHelper");
 const { RequestDao } = require('../dao/requestDao');
@@ -259,7 +259,7 @@ const TrashRequest = async function(context, request, newFlag, inputConfirmation
                 else {
                     i.followUp({
                         embeds: [CreateEmbed(INTERACT_APOLOGY, COLORS.Basic)],
-                        ephemeral: true
+                        flags: MessageFlags.Ephemeral
                     });
                 }
             });
@@ -484,8 +484,7 @@ const SendConfirmation = async function(context, request, prompt, operation) {
 
         let promise = context.followUp({
             components: [buttonRow],
-            embeds: [embed],
-            fetchReply: true
+            embeds: [embed]
         });
 
         promise.then((message) => {
@@ -508,7 +507,7 @@ const SendConfirmation = async function(context, request, prompt, operation) {
                     else {
                         i.followUp({
                             embeds: [CreateEmbed(INTERACT_APOLOGY, COLORS.Basic)],
-                            ephemeral: true
+                            flags: MessageFlags.Ephemeral
                         });
                     }
                 });
@@ -603,8 +602,7 @@ exports.SendRequestEmbed = async function(context, request, moderator, owner) {
 
         let promise = context.user.send({
             components: components,
-            embeds: [embed],
-            fetchReply: true
+            embeds: [embed]
         });
 
         promise.then((message) => {
@@ -644,7 +642,7 @@ exports.SendRequestEmbed = async function(context, request, moderator, owner) {
                     
                                     i.followUp({
                                         embeds: [embed],
-                                        ephemeral: true
+                                        flags: MessageFlags.Ephemeral
                                     });
                                     break;
                             }
@@ -652,7 +650,7 @@ exports.SendRequestEmbed = async function(context, request, moderator, owner) {
                         else {
                             i.followUp({
                                 embeds: [CreateEmbed(INTERACT_APOLOGY, COLORS.Basic)],
-                                ephemeral: true
+                                flags: MessageFlags.Ephemeral
                             });
                         }
                     });

@@ -1,72 +1,42 @@
 const { randomUUID } = require('crypto');
 const { WIZARD, ACOLYTE } = require('../constants');
-const { BaseLogEntity } = require('../models/baseLogEntity');
 const { CardResultLogEntity } = require('../models/cardResultLogEntity');
 const { CollectionResultLogEntity } = require('../models/collectionResultLogEntity');
 const { CommandLogEntity } = require('../models/commandLogEntity');
 const { RuleResultLogEntity } = require('../models/ruleResultLogEntity');
-const { CreateDocumentStore, DeriveDatabase } = require('../utilities/documentStoreHelper');
+const { GetMongoCollection, MONGO_DATABASE } = require('../utilities/mongoHelper');
+
+const INDEX_TO_MODEL = {
+    [`all${CardResultLogEntity.COLLECTION}`]: { collection: CardResultLogEntity.COLLECTION, Entity: CardResultLogEntity },
+    [`all${CollectionResultLogEntity.COLLECTION}`]: { collection: CollectionResultLogEntity.COLLECTION, Entity: CollectionResultLogEntity },
+    [`all${CommandLogEntity.COLLECTION}`]: { collection: CommandLogEntity.COLLECTION, Entity: CommandLogEntity },
+    [`all${RuleResultLogEntity.COLLECTION}`]: { collection: RuleResultLogEntity.COLLECTION, Entity: RuleResultLogEntity },
+};
 
 class LogDao {
     constructor() { }
 
-    static store = CreateDocumentStore(DeriveDatabase(BaseLogEntity.DATABASE_SUFFIX)).initialize();
-
     static async RetrieveLogCountByCardId(cardId) {
-        const session = this.store.openSession();
+        const collection = await GetMongoCollection(MONGO_DATABASE, CardResultLogEntity.COLLECTION);
 
-        let documents = await session.query({ indexName: 'allcardresults' })
-            .whereEquals('CardId', cardId)
-            .all();
-
-        let results = [];
-
-        for (let document of documents) {
-            results.push(document);
-        }
-
-        return results.length;
+        return await collection.countDocuments({ Deleted: { $ne: true }, CardId: cardId });
     }
 
     static async RetrieveLogs(index, cutoff, guildId = null, userId = null) {
-        const session = this.store.openSession();
+        const mapping = INDEX_TO_MODEL[index];
+        if (!mapping) return null;
 
-        let documents;
-        
-        if (userId) documents = await session.query({ indexName: index })
-            .search('UserId', userId).andAlso()
-            .whereGreaterThanOrEqual('Timestamp', cutoff)
-            .all();
-        else if (guildId) documents = await session.query({ indexName: index })
-            .search('GuildId', guildId).andAlso()
-            .whereGreaterThanOrEqual('Timestamp', cutoff)
-            .all();
-        else documents = await session.query({ indexName: index })
-            .whereGreaterThanOrEqual('Timestamp', cutoff)
-            .all();
-        
-        let results = [];
+        const collection = await GetMongoCollection(MONGO_DATABASE, mapping.collection);
+        const query = {
+            Deleted: { $ne: true },
+            Timestamp: { $gte: cutoff },
+        };
 
-        for (let document of documents) {
-            let entity;
+        if (userId) query.UserId = userId;
+        else if (guildId) query.GuildId = guildId;
 
-            switch (index) {
-                case `all${CardResultLogEntity.COLLECTION}`:
-                    entity = new CardResultLogEntity(document);
-                    break;
-                case `all${CollectionResultLogEntity.COLLECTION}`:
-                    entity = new CollectionResultLogEntity(document);
-                    break;
-                case `all${CommandLogEntity.COLLECTION}`:
-                    entity = new CommandLogEntity(document);
-                    break;
-                case `all${RuleResultLogEntity.COLLECTION}`:
-                    entity = new RuleResultLogEntity(document);
-                    break;
-            }
-
-            results.push(entity);
-        }
+        const documents = await collection.find(query).toArray();
+        const results = documents.map(document => new mapping.Entity(document));
 
         return results.length > 0 ? results : null;
     }
@@ -74,13 +44,17 @@ class LogDao {
     static async StoreLogEntity(logEntity) {
         if ([WIZARD, ACOLYTE].includes(logEntity.UserId)) return;
 
-        const session = this.store.openSession();
-        let id = randomUUID();
+        const ravenCollection = logEntity['@metadata']?.['@collection'];
+        const targetCollection = INDEX_TO_MODEL[ravenCollection]?.collection
+            ?? (ravenCollection ? ravenCollection.replace(/^all/, '') : CommandLogEntity.COLLECTION);
 
-        await session.store(logEntity, id);
-        await session.saveChanges();
+        const { '@metadata': _meta, id: _legacyId, ...fields } = logEntity;
+        const id = randomUUID();
 
-        console.log(`Stored '${id}' into the database!`);
+        const collection = await GetMongoCollection(MONGO_DATABASE, targetCollection);
+        await collection.insertOne({ _id: id, ...fields });
+
+        console.log(`Stored '${id}' into '${targetCollection}'!`);
     }
 }
 

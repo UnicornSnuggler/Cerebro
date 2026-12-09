@@ -1,76 +1,110 @@
 const { RuleEntity } = require('../models/ruleEntity');
-const { CreateDocumentStore, DeriveDatabase } = require('../utilities/documentStoreHelper');
+const { GetMongoCollection, LoadCollectionEntities, ApplyCollectionChange, MONGO_DATABASE } = require('../utilities/mongoHelper');
+const { IndexRule, CreateRuleFuse, SearchRulesByTerm } = require('../utilities/searchHelper');
+
+const FUSE_REBUILD_DEBOUNCE_MS = 1500;
 
 class RuleDao {
     constructor() { }
 
-    static store = CreateDocumentStore(DeriveDatabase(RuleEntity.COLLECTION)).initialize();
-    
+    static RULES = [];
+    static INDEXED_RULES = [];
+    static RULE_MAP = new Map();
     static KEYWORDS_AND_ICONS = [];
+    static RULE_FUSE = null;
+    static _rebuildTimer = null;
 
-    static async AddQuery(rule) {
-        let session = this.store.openSession();
-        let ruleEntity = await session.load(rule.Id);
+    static RefreshDerivedLists() {
+        this.KEYWORDS_AND_ICONS = this.RULES
+            .filter(rule => rule.Type === 'Keyword' || rule.Type === 'Scheme Icon')
+            .sort((a, b) => (a.Id ?? '').localeCompare(b.Id ?? ''));
+    }
 
-        ruleEntity.Queries += 1;
+    static RebuildIndexes() {
+        this.RULE_MAP = new Map();
+        this.INDEXED_RULES = [];
 
-        await session.saveChanges();
+        for (const rule of this.RULES) {
+            this.RULE_MAP.set(rule.Id, rule);
+            this.INDEXED_RULES.push(IndexRule(rule));
+        }
+
+        this.RULE_FUSE = CreateRuleFuse(this.INDEXED_RULES);
+        this.RefreshDerivedLists();
+    }
+
+    static ScheduleFuseRebuild() {
+        if (this._rebuildTimer) {
+            clearTimeout(this._rebuildTimer);
+        }
+
+        this._rebuildTimer = setTimeout(() => {
+            this._rebuildTimer = null;
+            this.RULE_FUSE = CreateRuleFuse(this.INDEXED_RULES);
+        }, FUSE_REBUILD_DEBOUNCE_MS);
+        this._rebuildTimer.unref?.();
+    }
+
+    static async RetrieveAllRules() {
+        console.log(`Starting to load rules from the database...`);
+
+        this.RULES = await LoadCollectionEntities(RuleEntity.COLLECTION, RuleEntity);
+        this.RebuildIndexes();
+
+        console.log(` - Found ${this.RULES.filter(x => x.Official).length} official rules in the database...`);
+        console.log(` - Found ${this.RULES.filter(x => !x.Official).length} unofficial rules in the database...`);
+        console.log(` - Extracted ${this.KEYWORDS_AND_ICONS.length} keywords and scheme icons...`);
+        console.log(`Loaded ${this.RULES.length} total rules from the database!\n`);
     }
 
     static async RetrieveKeywordsAndSchemeIcons() {
-        console.log(`Starting to load keywords and scheme icons from the database...`);
+        await this.RetrieveAllRules();
+    }
 
-        this.KEYWORDS_AND_ICONS = [];
+    static HandleChange(change) {
+        const changed = ApplyCollectionChange(this.RULES, RuleEntity, change);
+        if (!changed) return false;
 
-        let documents = await this.store.openSession().query({ indexName: `all${RuleEntity.COLLECTION}` })
-            .whereEquals('Type', 'Keyword').orElse()
-            .whereEquals('Type', 'Scheme Icon')
-            .orderBy('id()').all();
+        const id = change.documentKey?._id;
+        const idx = this.INDEXED_RULES.findIndex(entry => entry.rule.Id === id);
 
-        for (let document of documents) {
-            this.KEYWORDS_AND_ICONS.push(new RuleEntity(document));
+        if (change.operationType === 'delete' || !change.fullDocument || change.fullDocument.Deleted === true) {
+            this.RULE_MAP.delete(id);
+            if (idx !== -1) this.INDEXED_RULES.splice(idx, 1);
+        }
+        else {
+            const rule = this.RULES.find(r => r.Id === id);
+            this.RULE_MAP.set(id, rule);
+            const indexed = IndexRule(rule);
+            if (idx !== -1) this.INDEXED_RULES[idx] = indexed;
+            else this.INDEXED_RULES.push(indexed);
         }
 
-        console.log(` - Found ${this.KEYWORDS_AND_ICONS.filter(x => x.Official).length} official keywords and scheme icons in the database...`);
-        console.log(` - Found ${this.KEYWORDS_AND_ICONS.filter(x => !x.Official).length} unofficial keywords and scheme icons in the database...`);
-        console.log(`Loaded ${this.KEYWORDS_AND_ICONS.length} keywords and scheme icons from the database!\n`);
+        this.RefreshDerivedLists();
+        this.ScheduleFuseRebuild();
+        return true;
+    }
+
+    static async EnsureLoaded() {
+        if (this.RULES.length === 0) {
+            await this.RetrieveAllRules();
+        }
+    }
+
+    static async AddQuery(rule) {
+        const collection = await GetMongoCollection(MONGO_DATABASE, RuleEntity.COLLECTION);
+        await collection.updateOne({ _id: rule.Id }, { $inc: { Queries: 1 } });
+
+        const cached = this.RULE_MAP.get(rule.Id);
+        if (cached) {
+            cached.Queries = (cached.Queries ?? 0) + 1;
+        }
     }
 
     static async RetrieveByTerm(terms, origin) {
-        const session = this.store.openSession();
+        await this.EnsureLoaded();
 
-        let index = `${origin}${RuleEntity.COLLECTION}`;
-        let convertedQuery = terms.normalize('NFD').replace(/[^a-z0-9 {}-]/gmi, '').toLowerCase();
-        let tokenizedQuery = convertedQuery.replace(/[^a-z0-9 {}-]/gmi, '').replace(/[-]/gmi, ' ');
-        let strippedQuery = convertedQuery.replace(/[^a-z0-9]/gmi, '');
-
-        let documents = await session.query({ indexName: index })
-            .search('Terms', convertedQuery, 'AND')
-            .orderBy('id()').all();
-
-        if (documents.length === 0) {
-            documents = await session.query({ indexName: index })
-                .whereRegex('Title', convertedQuery).orElse()
-                .whereRegex('TokenizedTitle', tokenizedQuery).orElse()
-                .whereRegex('StrippedTitle', strippedQuery)
-                .orderBy('id()').all();
-
-                if (documents.length === 0) {
-                    documents = await session.query({ indexName: index })
-                        .whereEquals('Title', convertedQuery).fuzzy(0.70).orElse()
-                        .whereEquals('TokenizedTitle', tokenizedQuery).fuzzy(0.70).orElse()
-                        .whereEquals('StrippedTitle', strippedQuery).fuzzy(0.70)
-                        .orderBy('id()').all();
-                }
-        }
-
-        let results = [];
-
-        for (let document of documents) {
-            results.push(new RuleEntity(document));
-        }
-
-        return results.length > 0 ? results : null;
+        return SearchRulesByTerm(this.INDEXED_RULES, this.RULE_FUSE, terms, origin);
     }
 }
 
