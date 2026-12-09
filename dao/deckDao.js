@@ -1,4 +1,4 @@
-const { ObjectId } = require('mongodb/lib/bson');
+const { ObjectId } = require('mongodb');
 const { DeckEntity } = require('../models/deckEntity');
 const { GetMongoCollection } = require('../utilities/mongoHelper');
 

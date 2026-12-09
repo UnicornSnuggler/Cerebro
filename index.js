@@ -1,5 +1,5 @@
 require('dotenv').config()
-const { Client, Collection, GatewayIntentBits, Partials, ButtonBuilder, ButtonStyle, ComponentType, inlineCode } = require('discord.js');
+const { Client, Collection, GatewayIntentBits, Partials, ButtonBuilder, ButtonStyle, ComponentType, Events, inlineCode } = require('discord.js');
 const { ArtificialInteraction } = require('./models/artificialInteraction');
 const { SendContentAsEmbed, BuildSelectionPrompt, PromptSelection } = require('./utilities/messageHelper');
 const { DAY_MILLIS, SECOND_MILLIS, INTERACT_TIMEOUT, LOAD_APOLOGY } = require('./constants')
@@ -51,7 +51,7 @@ function millisUntilMonday() {
     return millis;
 }
 
-client.on('ready', async () => {
+client.once(Events.ClientReady, async () => {
     await InitializeCachesAndWatchers();
 
     console.log(`Logged in as ${client.user.tag}!`);
