@@ -33,6 +33,103 @@ let FormatSymbols = exports.FormatSymbols = function(text) {
     return text;
 }
 
+const LINE_BULLET_RX = /^(\s*\*\s+)(.*)$/;
+const ESCAPED_MD_CHAR_RX = /^\\([*_~`|\\[\]])/;
+const INLINE_TOKEN_RX = /^\{[a-z]\}/;
+const TRAIT_BRACKET_RX = /^\[([^\[\]]+)\]/;
+
+exports.StripTraitBrackets = function(text) {
+    return text ? text.replace(/[\[\]]/g, '') : '';
+};
+
+/**
+ * Renders inline-formatted `FormattedRules` / `FormattedSpecial` into Discord markdown + symbols.
+ * Contextually expands `[TRAIT]` brackets based on active bold/italic state so traits inside
+ * `*...*` become `**TRAIT**` and inside `**...**` become `*TRAIT*` (avoiding `***` collisions).
+ */
+exports.FormatCardText = function(text) {
+    if (!text) return '';
+
+    const lines = text.replace(/\r\n?/g, '\n').split('\n');
+    const renderedLines = lines.map(line => {
+        let prefix = '';
+        let body = line;
+        const bulletMatch = LINE_BULLET_RX.exec(line);
+        if (bulletMatch) {
+            prefix = bulletMatch[1];
+            body = bulletMatch[2];
+        }
+
+        let bold = false;
+        let italic = false;
+        let out = prefix;
+        let i = 0;
+
+        while (i < body.length) {
+            const rest = body.slice(i);
+
+            const escaped = ESCAPED_MD_CHAR_RX.exec(rest);
+            if (escaped) {
+                out += escaped[0];
+                i += escaped[0].length;
+                continue;
+            }
+
+            const token = INLINE_TOKEN_RX.exec(rest);
+            if (token) {
+                out += token[0];
+                i += token[0].length;
+                continue;
+            }
+
+            if (rest.startsWith('***')) {
+                bold = !bold;
+                italic = !italic;
+                out += '***';
+                i += 3;
+                continue;
+            }
+
+            if (rest.startsWith('**')) {
+                bold = !bold;
+                out += '**';
+                i += 2;
+                continue;
+            }
+
+            if (rest[0] === '*') {
+                italic = !italic;
+                out += '*';
+                i += 1;
+                continue;
+            }
+
+            const trait = TRAIT_BRACKET_RX.exec(rest);
+            if (trait) {
+                const inner = trait[1];
+                if (bold && italic) {
+                    out += inner;
+                } else if (italic) {
+                    out += `**${inner}**`;
+                } else if (bold) {
+                    out += `*${inner}*`;
+                } else {
+                    out += `***${inner}***`;
+                }
+                i += trait[0].length;
+                continue;
+            }
+
+            out += body[i];
+            i += 1;
+        }
+
+        return out;
+    });
+
+    return FormatSymbols(renderedLines.join('\n'));
+};
+
 exports.FormatText = function(text, exclusion = null) {
     let replacements = {};
 

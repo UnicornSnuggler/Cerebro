@@ -226,11 +226,12 @@ class CardDao {
         return results.length > 0 ? results : null;
     }
 
-    static async RetrieveRandomCard(encounter = false, classifications = null, omitIdentityLocking = false) {
+    static async RetrieveRandomCard(encounter = false, classifications = null, omitIdentityLocking = false, omitLinked = false) {
         await this.EnsureLoaded();
 
         const campaignSets = new Set(SetDao.CAMPAIGN_SET_IDS);
         const identityLockRegex = /Play only if your identity has/i;
+        const linkedRegex = /\bLinked\s*\(/i;
 
         const pool = this.CARDS.filter(card => {
             if (!card.Official || card.Incomplete) return false;
@@ -247,6 +248,10 @@ class CardDao {
             }
 
             if (omitIdentityLocking && identityLockRegex.test(card.Rules ?? '')) {
+                return false;
+            }
+
+            if (omitLinked && linkedRegex.test(card.Rules ?? '')) {
                 return false;
             }
 

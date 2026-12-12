@@ -27,7 +27,7 @@ const deckOfTheWeek = exports.deckOfTheWeek = async function(guild, channels, ro
         let hero = heroSet.filter(x => x.Type == 'Hero')[0];
         let alterEgo = heroSet.filter(x => x.Type == 'Alter-Ego')[0];
         
-        let card = await CardDao.RetrieveRandomCard(false, heroData.aspects, true);
+        let card = await CardDao.RetrieveRandomCard(false, heroData.aspects, true, true);
         
         let baseEmbed = CreateEmbed(`The hero for the **Deck of the Week** is [${hero.Name}](${BuildCardImagePath(hero)}) ([${alterEgo.Name}](${BuildCardImagePath(alterEgo)})) and the chosen aspect${heroData.aspects.length > 1 ? 's are' : ' is'} ${CreateStringFromArray(heroData.aspects.map(x => `**${x}**`))}!\n\n` +
             `The extra credit card is the ${card.Classification} ${card.Type} [${card.Name}](${BuildCardImagePath(card)}). Try using it in your build!`,

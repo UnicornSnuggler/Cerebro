@@ -14,6 +14,8 @@ class CardEntity extends BaseAuthoredEntity {
         this.Classification = document.Classification;
         this.Cost = document.Cost;
         this.Defense = document.Defense;
+        this.FormattedRules = document.FormattedRules;
+        this.FormattedSpecial = document.FormattedSpecial;
         this.GroupId = document.GroupId;
         this.Hand = document.Hand;
         this.Health = document.Health;
