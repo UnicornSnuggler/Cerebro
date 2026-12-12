@@ -4,7 +4,7 @@ const { RuleDao } = require('../dao/ruleDao');
 const { ConfigurationDao } = require('../dao/configurationDao');
 const { CreateEmbed, RemoveComponents, SendMessageWithOptions, UpdateInteractionWithLoading, BuildSelectionPrompt, PromptSelection } = require('../utilities/messageHelper');
 const { Summary } = require('./printingHelper');
-const { FormatSymbols, FormatText, SpoilerIfSpoilerTagged, QuoteText, ItalicizeText } = require('./stringHelper');
+const { FormatCardText, FormatSymbols, FormatText, SpoilerIfSpoilerTagged, QuoteText, ItalicizeText } = require('./stringHelper');
 const { RELEASED_EMOJI, COLORS, ID_LENGTH, INTERACT_APOLOGY, LOAD_APOLOGY, SYMBOLS, INTERACT_TIMEOUT, TINKERER_EMOJI, WARNING_EMOJI, REVIEWING_EMOJI, SECOND_MILLIS, MAX_ATTACHMENTS, ARTIST_EMOJI, DEFAULT_ART_TOGGLE } = require('../constants');
 const { NavigationCollection } = require('../models/navigationCollection');
 const { SetDao } = require('../dao/setDao');
@@ -61,14 +61,18 @@ const BuildEmbed = exports.BuildEmbed = function(card, alternateArt = null, spoi
 
     let body = [];
 
-    if (card.Rules) {
-        let formattedRules = FormatText(card.Rules, card.Name);
+    if (card.FormattedRules || card.Rules) {
+        let formattedRules = card.FormattedRules
+            ? FormatCardText(card.FormattedRules)
+            : FormatText(card.Rules, card.Name);
 
         body.push(QuoteText(SpoilerIfSpoilerTagged(formattedRules, card.SpoilerTag && !spoilerFree)));
     }
 
-    if (card.Special) {
-        let formattedSpecial = FormatText(card.Special, card.Name);
+    if (card.FormattedSpecial || card.Special) {
+        let formattedSpecial = card.FormattedSpecial
+            ? FormatCardText(card.FormattedSpecial)
+            : FormatText(card.Special, card.Name);
 
         body.push(QuoteText(SpoilerIfSpoilerTagged(formattedSpecial, card.SpoilerTag && !spoilerFree)));
     }

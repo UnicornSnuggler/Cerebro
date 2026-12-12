@@ -1,5 +1,6 @@
 const Fuse = require('fuse.js');
 const { ALL, OFFICIAL, FILTERS } = require('../constants');
+const { StripTraitBrackets } = require('./stringHelper');
 
 const CARD_FUSE_OPTIONS = {
     includeScore: true,
@@ -88,6 +89,8 @@ const IndexCard = exports.IndexCard = function(card) {
     const packIdsLower = new Set(Array.from(packIds, id => id.toLowerCase()));
     const setIdsLower = new Set(Array.from(setIds, id => id.toLowerCase()));
     const traitsNormalized = (card.Traits ?? []).map(t => (t ?? '').toLowerCase().replace(/[^a-z0-9]/gmi, ''));
+    const searchableRules = StripTraitBrackets(card.Rules);
+    const searchableSpecial = StripTraitBrackets(card.Special);
 
     return {
         card,
@@ -103,6 +106,8 @@ const IndexCard = exports.IndexCard = function(card) {
         packIdsLower,
         setIdsLower,
         traitsNormalized,
+        searchableRules,
+        searchableSpecial,
         tokenSets: {
             artificialIds: new Set(artificialIds),
             name: new Set(tokenizeWords(convertedName)),
@@ -293,6 +298,15 @@ exports.SearchRulesByTerm = function(indexedRules, ruleFuse, terms, origin = ALL
     return matched.map(entry => entry.rule).sort(compareById);
 };
 
+exports.MatchesCardText = function(card, text) {
+    if (!text) return true;
+    const target = text.toLowerCase();
+    return Boolean(
+        (card.Rules && (card.Rules.toLowerCase().includes(target) || StripTraitBrackets(card.Rules).toLowerCase().includes(target))) ||
+        (card.Special && (card.Special.toLowerCase().includes(target) || StripTraitBrackets(card.Special).toLowerCase().includes(target)))
+    );
+};
+
 /**
  * Evaluates structured `/card` and `GET /cards` filters against cached indexed cards.
  */
@@ -344,7 +358,11 @@ exports.FilterCards = function(
         if (set && !set.some(setId => entry.setIds.has(setId))) continue;
 
         if (textRegex) {
-            const matchesText = (card.Rules && textRegex.test(card.Rules)) || (card.Special && textRegex.test(card.Special));
+            const matchesText =
+                (card.Rules && textRegex.test(card.Rules)) ||
+                (entry.searchableRules && textRegex.test(entry.searchableRules)) ||
+                (card.Special && textRegex.test(card.Special)) ||
+                (entry.searchableSpecial && textRegex.test(entry.searchableSpecial));
             if (!matchesText) continue;
         }
 
@@ -401,6 +419,18 @@ function buildAqlPredicate(property, formattedQuery) {
         return (entry) =>
             (entry.card.Subname != null && regex.test(entry.card.Subname)) ||
             (entry.convertedSubname != null && regex.test(entry.convertedSubname));
+    }
+
+    if (property === 'Rules') {
+        return (entry) =>
+            (entry.card.Rules != null && regex.test(entry.card.Rules)) ||
+            (entry.searchableRules.length > 0 && regex.test(entry.searchableRules));
+    }
+
+    if (property === 'Special') {
+        return (entry) =>
+            (entry.card.Special != null && regex.test(entry.card.Special)) ||
+            (entry.searchableSpecial.length > 0 && regex.test(entry.searchableSpecial));
     }
 
     return (entry) => {

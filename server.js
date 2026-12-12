@@ -17,6 +17,7 @@ const { ObjectId } = require('mongodb');
 const { DeckEntity } = require('./models/deckEntity');
 const { DeckDao } = require('./dao/deckDao');
 const { IsCampaignCard } = require('./utilities/cardHelper');
+const { MatchesCardText } = require('./utilities/searchHelper');
 const { InitializeCachesAndWatchers, ShutdownCachesAndMongo } = require('./utilities/cacheHelper');
 
 const app = express();
@@ -282,7 +283,7 @@ app.get('/cards', async function(req, res) {
                     }
                 }
                 if (setIds) results = results.filter(card => card.Printings.some(printing => setIds.includes(printing.SetId)));
-                if (text) results = results.filter(card => (card.Rules && card.Rules.toLowerCase().includes(text)) || (card.Special && card.Special.toLowerCase().includes(text)));
+                if (text) results = results.filter(card => MatchesCardText(card, text));
                 if (traits) results = results.filter(card => card.Traits && traits.every(element => card.Traits.find(trait => trait.toLowerCase() === element.trim())));
                 if (type) results = results.filter(card => card.Type.toLowerCase() === type);
             }
