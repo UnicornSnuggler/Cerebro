@@ -1,7 +1,11 @@
 const { GLITCH_CHANCE, DONOR_GLITCH_CHANCE, MASOCHIST } = require("../constants");
+const { CardDao } = require("../dao/cardDao");
 const { PackDao } = require("../dao/packDao");
 const { SetDao } = require("../dao/setDao");
 const { ChooseRandomElements } = require("./arrayHelper");
+const { GetBaseId } = require("./cardHelper");
+
+const LINKED_REGEX = /\bLinked\s*\(/i;
 
 const GLITCH_FILTERS = {
     mustHaveModulars: 0,
@@ -277,3 +281,50 @@ exports.RandomizeGlitches = function(scenarios, heroes, donor = false) {
         }
     }
 }
+
+/**
+ * Returns one canonical entry per selectable Villain inside the provided Special Sets,
+ * deduplicating multi-face (A/B) and multi-stage cards and excluding Linked cards.
+ */
+exports.GetSpecialSetVillains = function(specialSets, cards = CardDao.CARDS) {
+    if (!specialSets || specialSets.length === 0) return [];
+
+    const specialSetMap = new Map(specialSets.map(s => [s.Id, s]));
+    const candidates = cards
+        .filter(card =>
+            card.Type === 'Villain' &&
+            !LINKED_REGEX.test(card.Rules ?? '') &&
+            (card.Printings ?? []).some(p => {
+                const set = specialSetMap.get(p.SetId);
+                return set && card.Official === set.Official;
+            })
+        )
+        .sort((a, b) => (a.Id ?? '').localeCompare(b.Id ?? ''));
+
+    const seen = new Set();
+    const villains = [];
+
+    for (const card of candidates) {
+        const printing = (card.Printings ?? []).find(p => {
+            const set = specialSetMap.get(p.SetId);
+            return set && card.Official === set.Official;
+        });
+        if (!printing) continue;
+
+        const specialSet = specialSetMap.get(printing.SetId);
+        const dedupKey = card.GroupId
+            ? `group:${card.GroupId}`
+            : `base:${GetBaseId(card)}`;
+
+        if (seen.has(dedupKey)) continue;
+        seen.add(dedupKey);
+
+        villains.push({
+            Name: card.Name,
+            PackId: printing.PackId ?? specialSet.PackId,
+            AuthorId: card.AuthorId ?? specialSet.AuthorId ?? null,
+        });
+    }
+
+    return villains;
+};

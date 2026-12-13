@@ -4,7 +4,7 @@ const { ConfigurationDao } = require('../dao/configurationDao');
 const { PackDao } = require('../dao/packDao');
 const { SetDao } = require('../dao/setDao');
 const { ChooseRandomElements, CreateStringFromArray } = require('../utilities/arrayHelper');
-const { RandomizeGlitches, GenerateHero } = require('../utilities/dangerRoomHelper');
+const { RandomizeGlitches, GenerateHero, GetSpecialSetVillains } = require('../utilities/dangerRoomHelper');
 const { ReportError } = require('../utilities/errorHelper');
 const { LogCommand } = require('../utilities/logHelper');
 const { CreateEmbed, Authorized } = require('../utilities/messageHelper');
@@ -37,6 +37,28 @@ const TagUnofficial = function(contributions, packId) {
     return result;
 }
 
+const AddContribution = function(contributions, authorId, packId) {
+    if (!authorId || !packId) return;
+    if (contributions.some(x => x.authorId === authorId && x.packId === packId)) return;
+
+    let pack = PackDao.PACKS.find(x => x.Id === packId);
+    if (!pack) return;
+
+    contributions.push({
+        authorId,
+        packName: `${pack.Name} ${pack.Type}`,
+        packId: pack.Id
+    });
+};
+
+const FormatScenarioName = function(result, contributions) {
+    let label = `**${result.scenario.Name}**${TagUnofficial(contributions, result.scenario.PackId)}`;
+    if (result.villain) {
+        label += ` (**${result.villain.Name}**${TagUnofficial(contributions, result.villain.PackId)})`;
+    }
+    return label;
+};
+
 const GenerateScenario = function(unofficial = false, scenarioExclusions = null, modularExclusions = null, spoilers = false) {
     let scenarioChoices = SetDao.SETS.filter(x =>
         (unofficial || x.Official) &&
@@ -48,9 +70,18 @@ const GenerateScenario = function(unofficial = false, scenarioExclusions = null,
 
     let randomScenario = ChooseRandomElements(scenarioChoices, 1)[0];
 
-    let pack = PackDao.PACKS.find(x => x.Id === randomScenario.PackId);
-    
-    let allModulars = randomScenario.Requires ? SetDao.SETS.filter(x => randomScenario.Requires.includes(x.Id)) : [];
+    let requiredSets = randomScenario.Requires ? SetDao.SETS.filter(x => randomScenario.Requires.includes(x.Id)) : [];
+    let allModulars = requiredSets.filter(x => x.Type === 'Modular Set');
+    let requiredSpecialSets = requiredSets.filter(x => x.Type === 'Special Set');
+
+    let randomVillain = null;
+
+    if (randomScenario.Deviation && requiredSpecialSets.length > 0) {
+        let villainChoices = GetSpecialSetVillains(requiredSpecialSets);
+        if (villainChoices.length > 0) {
+            randomVillain = ChooseRandomElements(villainChoices, 1)[0];
+        }
+    }
 
     if (randomScenario.Modulars) {
         let modularChoices = SetDao.SETS.filter(x =>
@@ -82,31 +113,24 @@ const GenerateScenario = function(unofficial = false, scenarioExclusions = null,
     let contributions = [];
 
     if (unofficial) {
-        if (randomScenario.AuthorId) {
-            contributions.push({
-                authorId: randomScenario.AuthorId,
-                packName: `${pack.Name} ${pack.Type}`,
-                packId: pack.Id
-            });
-        }
-    
-        if (allModulars.length > 0) {
-            for (let modular of allModulars) {
-                if (modular.AuthorId && !contributions.includes(x => x.AuthorId === modular.AuthorId && x.PackId === modular.PackId)) {
-                    let modularPack = PackDao.PACKS.find(x => x.Id === modular.PackId);
+        AddContribution(contributions, randomScenario.AuthorId, randomScenario.PackId);
 
-                    contributions.push({
-                        authorId: modular.AuthorId,
-                        packName: `${modularPack.Name} ${modularPack.Type}`,
-                        packId: modularPack.Id
-                    });
-                }
-            }
+        if (randomVillain) {
+            AddContribution(contributions, randomVillain.AuthorId, randomVillain.PackId);
+        }
+
+        for (let specialSet of requiredSpecialSets) {
+            AddContribution(contributions, specialSet.AuthorId, specialSet.PackId);
+        }
+
+        for (let modular of allModulars) {
+            AddContribution(contributions, modular.AuthorId, modular.PackId);
         }
     }
 
     return {
         scenario: randomScenario,
+        villain: randomVillain,
         modulars: allModulars,
         contributions: contributions
     };
@@ -249,7 +273,7 @@ module.exports = {
                 RandomizeGlitches(results, null, donor);
 
                 let content = '**D**:> Rendering combat simulation...' +
-                    `\n**D**:> Loading **${results[0].scenario.Name}**${TagUnofficial(results[0].contributions, results[0].scenario.PackId)} protocol...` +
+                    `\n**D**:> Loading ${FormatScenarioName(results[0], results[0].contributions)} protocol...` +
                     (results[0].modulars.length > 0 ? `\n**D**:> Importing ${CreateStringFromArray(results[0].modulars.map(x => `**${x.Name}**${TagUnofficial(results[0].contributions, x.PackId)}`))} hazard${results[0].modulars.length > 1 ? 's' : ''}...` : '') +
                     (results[0].glitch ? GlitchString(results[0].glitch) : '') +
                     '\n**D**:> Combat simulation rendered! Commence training!' +
@@ -311,7 +335,7 @@ module.exports = {
                 RandomizeGlitches(scenarioResults, heroResults, donor);
 
                 let content = '**D**:> Initializing team training exercise...' +
-                    `\n**D**:> Loading **${scenarioResults[0].scenario.Name}**${TagUnofficial(contributions, scenarioResults[0].scenario.PackId)} protocol...` +
+                    `\n**D**:> Loading ${FormatScenarioName(scenarioResults[0], contributions)} protocol...` +
                     (scenarioResults[0].modulars.length > 0 ? `\n**D**:> Importing ${CreateStringFromArray(scenarioResults[0].modulars.map(x => `**${x.Name}**${TagUnofficial(contributions, x.PackId)}`))} hazard${scenarioResults[0].modulars.length > 1 ? 's' : ''}...` : '') +
                     (scenarioResults[0].glitch ? GlitchString(scenarioResults[0].glitch) : '') +
                     '\n**D**:> Compiling team data...' +
@@ -367,7 +391,7 @@ module.exports = {
 
                 let content = '**D**:> Executing [CLOBBERIN\'] challenge subroutine...' +
                     '\n**D**:> Performing threat analysis...' +
-                    `${scenarioResults.map(x => `\n**D**:> *Threat ${scenarioResults.indexOf(x) + 1}* — **${x.scenario.Name}**${TagUnofficial(contributions, x.scenario.PackId)}${x.modulars.length > 0 ? `, bearing ${CreateStringFromArray(x.modulars.map(x => `**${x.Name}**${TagUnofficial(contributions, x.PackId)}`))}` : ''}.`).join('')}` +
+                    `${scenarioResults.map(x => `\n**D**:> *Threat ${scenarioResults.indexOf(x) + 1}* — ${FormatScenarioName(x, contributions)}${x.modulars.length > 0 ? `, bearing ${CreateStringFromArray(x.modulars.map(x => `**${x.Name}**${TagUnofficial(contributions, x.PackId)}`))}` : ''}.`).join('')}` +
                     '\n**D**:> Computing viable responders...' +
                     `\n**D**:> Available heroes include ${CreateStringFromArray(heroResults.map(x => `**${x.hero.Name}**${TagUnofficial(contributions, x.hero.PackId)}`))}!` +
                     '\n**D**:> Challenge mode subroutine executed! Good luck!' +
@@ -421,5 +445,7 @@ module.exports = {
         catch (e) {
             ReportError(context, e);
         }
-    }
-}
+    },
+    GenerateScenario,
+    FormatScenarioName
+};
