@@ -174,3 +174,72 @@ test('RetrieveRandomCard allows Linked cards for COTD but excludes them when omi
         SetDao.CAMPAIGN_SET_IDS = prevCampaignIds;
     }
 });
+
+test('CardDao.RetrieveWithFilters combines name search with resource, incomplete, and other filters', async () => {
+    const prevCards = CardDao.CARDS;
+    const prevIndexed = CardDao.INDEXED_CARDS;
+    const prevFuse = CardDao.CARD_FUSE;
+    const prevCampaignIds = SetDao.CAMPAIGN_SET_IDS;
+
+    const energyStrike = new CardEntity({
+        _id: '01001',
+        Name: 'Energy Strike',
+        Classification: 'Aggression',
+        Type: 'Event',
+        Resource: '{e}',
+        Official: true,
+        Incomplete: false,
+        Printings: [{ ArtificialId: '01001', PackId: 'core', PackNumber: '1' }],
+    });
+    const resourcelessStrike = new CardEntity({
+        _id: '01002',
+        Name: 'Resourceless Strike',
+        Classification: 'Hero',
+        Type: 'Event',
+        Official: true,
+        Incomplete: false,
+        Printings: [{ ArtificialId: '01002', PackId: 'core', PackNumber: '2' }],
+    });
+    const incompleteStrike = new CardEntity({
+        _id: '01003',
+        Name: 'Draft Strike',
+        Classification: 'Aggression',
+        Type: 'Event',
+        Resource: '{e}',
+        Official: true,
+        Incomplete: true,
+        Printings: [{ ArtificialId: '01003', PackId: 'core', PackNumber: '3' }],
+    });
+
+    SetDao.CAMPAIGN_SET_IDS = [];
+    CardDao.CARDS = [energyStrike, resourcelessStrike, incompleteStrike];
+    CardDao.RebuildIndexes();
+
+    try {
+        const withEnergy = await CardDao.RetrieveWithFilters({
+            origin: 'official',
+            name: 'strike',
+            resource: '{e}',
+            incomplete: false,
+        });
+        assert.deepEqual(withEnergy.map(c => c.Id), ['01001']);
+
+        const withNoneResource = await CardDao.RetrieveWithFilters({
+            origin: 'official',
+            name: 'strike',
+            resource: 'none',
+        });
+        assert.deepEqual(withNoneResource.map(c => c.Id), ['01002']);
+
+        const invalidName = await CardDao.RetrieveWithFilters({
+            origin: 'official',
+            name: '---',
+        });
+        assert.deepEqual(invalidName, []);
+    } finally {
+        CardDao.CARDS = prevCards;
+        CardDao.INDEXED_CARDS = prevIndexed;
+        CardDao.CARD_FUSE = prevFuse;
+        SetDao.CAMPAIGN_SET_IDS = prevCampaignIds;
+    }
+});

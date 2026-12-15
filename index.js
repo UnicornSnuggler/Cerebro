@@ -71,6 +71,18 @@ client.once(Events.ClientReady, async () => {
     }, millisUntilMonday());
 });
 
+const withCommandOptions = function(context, official, terms) {
+    const options = new ArtificialInteraction(official, terms);
+
+    return new Proxy(context, {
+        get(target, prop) {
+            if (prop === 'options') return options;
+            const value = Reflect.get(target, prop, target);
+            return typeof value === 'function' ? value.bind(target) : value;
+        }
+    });
+};
+
 client.on('messageCreate', async context => {
     if (context.author.bot) return;
 
@@ -91,31 +103,32 @@ client.on('messageCreate', async context => {
         }
     }
 
-    if (queries.length > 1) {
-        PromptForConsolidation(context, queries);
-    }
-    else {
-        await HandleCardQueries(context, queries);
-    }
-
     let officialRuleMatches = context.content.match(/\(\(.+?\)\)/gi);
 
-    if (officialRuleMatches) {
+    const cardTask = queries.length > 1
+        ? PromptForConsolidation(context, queries)
+        : HandleCardQueries(context, queries);
+
+    const ruleTask = (async () => {
+        if (!officialRuleMatches) return;
+
         const command = client.commands.get('rule');
-        
+
         for (let match of officialRuleMatches) {
-            context.options = new ArtificialInteraction(true, match.replace(/[()]/gmi, ''));
+            const ruleContext = withCommandOptions(context, true, match.replace(/[()]/gmi, ''));
 
             try {
-                await command.execute(context);
+                await command.execute(ruleContext);
             }
             catch (error) {
                 console.error(error);
-                
+
                 SendContentAsEmbed(context, 'There was an error while executing this command!', null, true);
             }
         }
-    }
+    })();
+
+    await Promise.all([cardTask, ruleTask]);
 });
 
 client.on('interactionCreate', async interaction => {
@@ -179,10 +192,10 @@ const HandleCardQueries = async function(context, queries) {
     const command = client.commands.get('card');
 
     for (let query of queries) {
-        context.options = new ArtificialInteraction(query.official, query.match);
+        const cardContext = withCommandOptions(context, query.official, query.match);
 
         try {
-            await command.execute(context);
+            await command.execute(cardContext);
         }
         catch (error) {
             console.error(error);

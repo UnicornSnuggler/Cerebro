@@ -3,7 +3,7 @@ const { CardDao } = require('./dao/cardDao');
 const { PackDao } = require('./dao/packDao');
 const { SetDao } = require('./dao/setDao');
 const { UserDao } = require('./dao/userDao');
-const { OFFICIAL, ALL, UNOFFICIAL, FALSE, TRUE, UNAUTHORIZED_APOLOGY, VALIDATION_APOLOGY, DUPLICATE_CODE, DUPLICATE_APOLOGY, VALIDATION_CODE, STATUS_CODES, ERROR_MESSAGES, BAD_ID_APOLOGY, ID_NOT_FOUND_APOLOGY, USER_NOT_FOUND_APOLOGY, INVALID_PASSWORD_APOLOGY } = require('./constants');
+const { OFFICIAL, ALL, UNOFFICIAL, FALSE, TRUE, UNAUTHORIZED_APOLOGY, VALIDATION_APOLOGY, DUPLICATE_CODE, DUPLICATE_APOLOGY, VALIDATION_CODE, STATUS_CODES, ERROR_MESSAGES, BAD_ID_APOLOGY, ID_NOT_FOUND_APOLOGY, USER_NOT_FOUND_APOLOGY, INVALID_PASSWORD_APOLOGY, UNKNOWN_APOLOGY } = require('./constants');
 const { ArtistDao } = require('./dao/artistDao');
 const { FormattingDao } = require('./dao/formattingDao');
 const { ValidateQuerySyntax } = require('./utilities/queryHelper');
@@ -16,8 +16,6 @@ const { UserEntity } = require('./models/userEntity');
 const { ObjectId } = require('mongodb');
 const { DeckEntity } = require('./models/deckEntity');
 const { DeckDao } = require('./dao/deckDao');
-const { IsCampaignCard } = require('./utilities/cardHelper');
-const { MatchesCardText } = require('./utilities/searchHelper');
 const { InitializeCachesAndWatchers, ShutdownCachesAndMongo } = require('./utilities/cacheHelper');
 
 const app = express();
@@ -84,7 +82,17 @@ function RetrieveQueryParameter(req, parameter, lowercase = true) {
         input = input[0];
     }
 
+    if (typeof input !== 'string') {
+        return null;
+    }
+
     return lowercase ? input.toLowerCase() : input;
+}
+
+function asyncHandler(fn) {
+    return function(req, res, next) {
+        Promise.resolve(fn(req, res, next)).catch(next);
+    };
 }
 
 async function ValidateToken(req) {
@@ -110,7 +118,7 @@ async function ValidateToken(req) {
     }
 };
 
-async function RequireAuth(req, res, next) {
+const RequireAuth = asyncHandler(async function(req, res, next) {
     const authorized = await ValidateToken(req);
 
     if (!authorized) {
@@ -120,7 +128,7 @@ async function RequireAuth(req, res, next) {
     }
 
     next();
-}
+});
 
 function ValidateObjectIdParam(paramName) {
     return function(req, res, next) {
@@ -189,7 +197,7 @@ function PasswordsMatch(expectedHash, providedHash) {
 
 // Catalog endpoints
 
-app.get('/artists', async function(req, res) {
+app.get('/artists', asyncHandler(async function(req, res) {
     let id = RetrieveQueryParameter(req, 'id');
     let name = RetrieveQueryParameter(req, 'name');
 
@@ -200,9 +208,9 @@ app.get('/artists', async function(req, res) {
     });
 
     res.end(JSON.stringify(results));
-});
+}));
 
-app.get('/cards', async function(req, res) {
+app.get('/cards', asyncHandler(async function(req, res) {
     let results = [];
     
     let origin = RetrieveQueryParameter(req, 'origin') || ALL;
@@ -227,7 +235,7 @@ app.get('/cards', async function(req, res) {
     let boost = RetrieveQueryParameter(req, 'boost', false);
     let classification = RetrieveQueryParameter(req, 'classification');
     let cost = RetrieveQueryParameter(req, 'cost', false);
-    let excludeCampaign = RetrieveQueryParameter(req, 'excludeCampaign');
+    let excludeCampaign = RetrieveQueryParameter(req, 'excludeCampaign') === 'true';
 
     let name = RetrieveQueryParameter(req, 'name');
     let resource = RetrieveQueryParameter(req, 'resource');
@@ -256,41 +264,22 @@ app.get('/cards', async function(req, res) {
     }
 
     if ((!packOption || packIds.length > 0) && (!setOption || setIds.length > 0)) {
-        if (name && name.match(/([a-z0-9])/gi)) {
-            results = await CardDao.RetrieveByName(name, origin, false);
-    
-            if (results) {
-                if (author) results = results.filter(card => card.AuthorId === author);
-                if (boost) results = results.filter(card => card.Boost && card.Boost.toLowerCase() === boost);
-                if (classification) {
-                    if (classification === 'player') {
-                        results = results.filter(card => card.Classification.toLowerCase() !== 'encounter');
-                    }
-                    else {
-                        results = results.filter(card => card.Classification.toLowerCase() === classification);
-                    }
-                }
-                if (cost) results = results.filter(card => card.Cost && card.Cost.toLowerCase() === cost);
-                if (excludeCampaign) results = results.filter(card => !IsCampaignCard(card, true));
-                if (incomplete) results = results.filter(card => card.Incomplete === (incomplete === 'true'));
-                if (packIds) results = results.filter(card => card.Printings.some(printing => packIds.includes(printing.PackId)));
-                if (resource) {
-                    if (resource === 'none') {
-                        results = results.filter(card => !card.Resource);
-                    }
-                    else {
-                        results = results.filter(card => card.Resource && card.Resource.toLowerCase().includes(resource));
-                    }
-                }
-                if (setIds) results = results.filter(card => card.Printings.some(printing => setIds.includes(printing.SetId)));
-                if (text) results = results.filter(card => MatchesCardText(card, text));
-                if (traits) results = results.filter(card => card.Traits && traits.every(element => card.Traits.find(trait => trait.toLowerCase() === element.trim())));
-                if (type) results = results.filter(card => card.Type.toLowerCase() === type);
-            }
-        }
-        else {
-            results = await CardDao.RetrieveWithFilters(origin, author, boost, classification, cost, excludeCampaign, incomplete, packIds, resource, setIds, text, traits, type, false);
-        }
+        results = await CardDao.RetrieveWithFilters({
+            origin,
+            author,
+            boost,
+            classification,
+            cost,
+            excludeCampaign,
+            incomplete,
+            name,
+            pack: packIds,
+            resource,
+            set: setIds,
+            text,
+            traits,
+            type
+        });
     }
 
     results.sort(function(a, b) {
@@ -298,9 +287,9 @@ app.get('/cards', async function(req, res) {
     });
 
     res.end(JSON.stringify(results));
-});
+}));
 
-app.get('/formattings', async function(req, res) {
+app.get('/formattings', asyncHandler(async function(req, res) {
     let results = await FormattingDao.RetrieveWithFilters();
 
     results.sort(function(a, b) {
@@ -310,9 +299,9 @@ app.get('/formattings', async function(req, res) {
     });
 
     res.end(JSON.stringify(results));
-});
+}));
 
-app.get('/packs', async function(req, res) {
+app.get('/packs', asyncHandler(async function(req, res) {
     let origin = RetrieveQueryParameter(req, 'origin') || OFFICIAL;
 
     if (![ALL, OFFICIAL, UNOFFICIAL].includes(origin)) {
@@ -341,9 +330,9 @@ app.get('/packs', async function(req, res) {
     });
 
     res.end(JSON.stringify(results));
-});
+}));
 
-app.get('/sets', async function(req, res) {
+app.get('/sets', asyncHandler(async function(req, res) {
     let origin = RetrieveQueryParameter(req, 'origin') || OFFICIAL;
 
     if (![ALL, OFFICIAL, UNOFFICIAL].includes(origin)) {
@@ -366,9 +355,9 @@ app.get('/sets', async function(req, res) {
     });
 
     res.end(JSON.stringify(results));
-});
+}));
 
-app.get('/query', async function(req, res) {
+app.get('/query', asyncHandler(async function(req, res) {
     let input = RetrieveQueryParameter(req, 'input', false);
 
     if (!input) {
@@ -406,20 +395,20 @@ app.get('/query', async function(req, res) {
     });
 
     res.end(JSON.stringify(results));
-});
+}));
 
 // /decks endpoints
 
-app.delete('/decks/:deckId', RequireAuth, ValidateObjectIdParam('deckId'), async function(req, res) {
+app.delete('/decks/:deckId', RequireAuth, ValidateObjectIdParam('deckId'), asyncHandler(async function(req, res) {
     const result = await DeckDao.DeleteDeck(req.params.deckId);
 
     if (!HandleMongoWriteResult(res, result, { checkDeletedCount: true })) return;
 
     res.status(STATUS_CODES.NO_CONTENT)
         .end();
-});
+}));
 
-app.get('/decks', async function(req, res) {
+app.get('/decks', asyncHandler(async function(req, res) {
     let filters = {};
 
     if (req.query.hasOwnProperty('id')) filters._id = RetrieveQueryParameter(req, 'id', false);
@@ -439,9 +428,9 @@ app.get('/decks', async function(req, res) {
     let decks = (Object.keys(filters).length > 0) ? await DeckDao.RetrieveDeckWithFilters(filters) : await DeckDao.RetrieveAllDecks();
 
     res.end(JSON.stringify(decks ?? []));
-});
+}));
 
-app.get('/decks/:deckId', ValidateObjectIdParam('deckId'), async function(req, res) {
+app.get('/decks/:deckId', ValidateObjectIdParam('deckId'), asyncHandler(async function(req, res) {
     const result = await DeckDao.RetrieveDeckWithFilters({ _id: req.params.deckId });
 
     if (!result) {
@@ -458,9 +447,9 @@ app.get('/decks/:deckId', ValidateObjectIdParam('deckId'), async function(req, r
     }
 
     res.end(JSON.stringify(result[0]));
-});
+}));
 
-app.post('/decks', RequireAuth, async function(req, res) {
+app.post('/decks', RequireAuth, asyncHandler(async function(req, res) {
     const deck = req.body;
 
     if (!ObjectId.isValid(deck.authorId)) {
@@ -485,9 +474,9 @@ app.post('/decks', RequireAuth, async function(req, res) {
 
     res.status(STATUS_CODES.CREATED)
         .end(JSON.stringify(createdDeck));
-});
+}));
 
-app.put('/decks/:deckId', RequireAuth, ValidateObjectIdParam('deckId'), async function(req, res) {
+app.put('/decks/:deckId', RequireAuth, ValidateObjectIdParam('deckId'), asyncHandler(async function(req, res) {
     let deckId = req.params.deckId;
     const deck = req.body;
 
@@ -515,20 +504,20 @@ app.put('/decks/:deckId', RequireAuth, ValidateObjectIdParam('deckId'), async fu
     const updatedDeck = await DeckDao.RetrieveDeckWithFilters({ _id: deckId });
 
     res.end(JSON.stringify(updatedDeck));
-});
+}));
 
 // /users endpoints
 
-app.delete('/users/:userId', RequireAuth, ValidateObjectIdParam('userId'), async function(req, res) {
+app.delete('/users/:userId', RequireAuth, ValidateObjectIdParam('userId'), asyncHandler(async function(req, res) {
     const result = await UserDao.DeleteUser(req.params.userId);
 
     if (!HandleMongoWriteResult(res, result, { checkDeletedCount: true })) return;
 
     res.status(STATUS_CODES.NO_CONTENT)
         .end();
-});
+}));
 
-app.get('/users', async function(req, res) {
+app.get('/users', asyncHandler(async function(req, res) {
     let authorized = await ValidateToken(req);
 
     let filters = {};
@@ -554,9 +543,9 @@ app.get('/users', async function(req, res) {
     }
 
     res.end(JSON.stringify(results));
-});
+}));
 
-app.post('/users', RequireAuth, async function(req, res) {
+app.post('/users', RequireAuth, asyncHandler(async function(req, res) {
     const user = req.body;
 
     const formattedUser = new UserEntity(user);
@@ -572,9 +561,9 @@ app.post('/users', RequireAuth, async function(req, res) {
 
     res.status(STATUS_CODES.CREATED)
         .end(JSON.stringify(SanitizeUser(createdUser)));
-});
+}));
 
-app.put('/users/:userId', RequireAuth, ValidateObjectIdParam('userId'), async function(req, res) {
+app.put('/users/:userId', RequireAuth, ValidateObjectIdParam('userId'), asyncHandler(async function(req, res) {
     let userId = req.params.userId;
     const user = req.body;
 
@@ -591,9 +580,9 @@ app.put('/users/:userId', RequireAuth, ValidateObjectIdParam('userId'), async fu
     const updatedUser = await UserDao.RetrieveUserWithFilters(false, { _id: userId });
 
     res.end(JSON.stringify(SanitizeUser(updatedUser)));
-});
+}));
 
-app.post('/users/login', RequireAuth, async function(req, res) {
+app.post('/users/login', RequireAuth, asyncHandler(async function(req, res) {
     const user = req.body;
 
     const formattedUser = new UserEntity(user);
@@ -633,13 +622,24 @@ app.post('/users/login', RequireAuth, async function(req, res) {
         res.status(STATUS_CODES.OK)
             .end(JSON.stringify(SanitizeUser(result)));
     }
-});
+}));
 
 // Invalid paths
 
 app.all('*', function(req, res) {
     res.status(STATUS_CODES.NOT_FOUND)
         .end(JSON.stringify({ error: ERROR_MESSAGES[Math.floor(Math.random() * ERROR_MESSAGES.length)] }));
+});
+
+app.use(function(err, req, res, next) {
+    console.error(`Unhandled error on ${req.method} ${req.originalUrl}:`, err);
+
+    if (res.headersSent) {
+        return next(err);
+    }
+
+    res.status(STATUS_CODES.INTERNAL_SERVER_ERROR)
+        .end(JSON.stringify({ error: UNKNOWN_APOLOGY }));
 });
 
 async function startServer() {

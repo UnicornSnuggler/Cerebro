@@ -23,15 +23,17 @@ let activeWatcher = null;
  * Loads all static reference, card, and rule caches from MongoDB.
  */
 const LoadAllCaches = exports.LoadAllCaches = async function() {
-    await ArtistDao.UpdateArtistList();
-    await AuthorDao.RetrieveAllAuthors();
-    await FormattingDao.RetrieveAllFormattings();
-    await GroupDao.RetrieveAllGroups();
-    await PackDao.RetrieveAllPacks();
-    await RuleDao.RetrieveAllRules();
-    await SetDao.RetrieveAllSets();
-    await CardDao.RetrieveAllCards();
-    await ConfigurationDao.RetrieveConfiguration();
+    await Promise.all([
+        ArtistDao.UpdateArtistList(),
+        AuthorDao.RetrieveAllAuthors(),
+        FormattingDao.RetrieveAllFormattings(),
+        GroupDao.RetrieveAllGroups(),
+        PackDao.RetrieveAllPacks(),
+        RuleDao.RetrieveAllRules(),
+        SetDao.RetrieveAllSets(),
+        CardDao.RetrieveAllCards(),
+        ConfigurationDao.RetrieveConfiguration(),
+    ]);
 };
 
 /**

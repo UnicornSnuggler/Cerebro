@@ -129,8 +129,8 @@ exports.DAY_MILLIS = 86400000;
 exports.MINUTE_MILLIS = 60000;
 exports.SECOND_MILLIS = 1000;
 
-exports.INTERACT_TIMEOUT = 60;
-exports.SELECT_TIMEOUT = 60;
+exports.INTERACT_TIMEOUT = 300;
+exports.SELECT_TIMEOUT = 300;
 exports.PROMPT_TIMEOUT = 5;
 
 exports.ID_LENGTH = 5;

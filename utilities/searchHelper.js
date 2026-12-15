@@ -71,7 +71,7 @@ function matchesOrigin(entity, origin) {
 }
 
 /**
- * Computes normalized search fields mirroring RavenDB's `allcards` static index.
+ * Computes normalized search fields for in-memory card lookups.
  */
 const IndexCard = exports.IndexCard = function(card) {
     const convertedName = stripDiacritics(card.Name);
@@ -121,7 +121,7 @@ const IndexCard = exports.IndexCard = function(card) {
 };
 
 /**
- * Computes normalized search fields mirroring RavenDB's `allrules` static index.
+ * Computes normalized search fields for in-memory rule lookups.
  */
 const IndexRule = exports.IndexRule = function(rule) {
     const convertedTitle = stripDiacritics(rule.Title);
@@ -343,7 +343,7 @@ exports.FilterCards = function(
         if (boostRegex && (!card.Boost || !boostRegex.test(String(card.Boost)))) continue;
         if (costRegex && (card.Cost == null || !costRegex.test(String(card.Cost)))) continue;
 
-        if (incomplete !== null && incomplete !== undefined && incomplete !== false) {
+        if (incomplete !== null && incomplete !== undefined) {
             const expected = typeof incomplete === 'string' ? incomplete.toLowerCase() === 'true' : Boolean(incomplete);
             if (Boolean(card.Incomplete) !== expected) continue;
         }

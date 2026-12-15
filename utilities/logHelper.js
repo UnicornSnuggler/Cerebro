@@ -1,4 +1,4 @@
-const { EmbedBuilder } = require('discord.js');
+const { EmbedBuilder, InteractionType } = require('discord.js');
 const { CardDao } = require('../dao/cardDao');
 const { LogDao } = require('../dao/logDao');
 const { PackDao } = require('../dao/packDao');
@@ -14,7 +14,7 @@ const { ReportError } = require('./errorHelper');
 const { GetUserIdFromContext } = require('./userHelper');
 const { RuleDao } = require('../dao/ruleDao');
 
-const BuildBaseEntity = function(context, collection) {
+const BuildBaseEntity = function(context) {
     let userId = GetUserIdFromContext(context);
     let guildId = context.guildId;
 
@@ -22,17 +22,14 @@ const BuildBaseEntity = function(context, collection) {
         Deleted: false,
         GuildId: guildId,
         Timestamp: Date.now(),
-        UserId: userId,
-        '@metadata': {
-            '@collection': collection
-        }
+        UserId: userId
     };
 
     return entity;
 }
 
-const BuildBaseOrganizedEntity = function(context, collection, packId, setId) {
-    let entity = BuildBaseEntity(context, collection);
+const BuildBaseOrganizedEntity = function(context, packId, setId) {
+    let entity = BuildBaseEntity(context);
 
     entity.PackId = packId;
     entity.SetId = setId;
@@ -220,13 +217,12 @@ exports.LogCardResult = async function(context, card) {
 }
 
 exports.LogCollectionResult = async function(context, collectionEntity, type) {
-    let collection = `all${CollectionResultLogEntity.COLLECTION}`;
     let packId = type === 'pack' ? collectionEntity.Id : null;
     let setId = type === 'set' ? collectionEntity.Id : null;
-    let entity = BuildBaseOrganizedEntity(context, collection, packId, setId);
+    let entity = BuildBaseOrganizedEntity(context, packId, setId);
 
     try {
-        await LogDao.StoreLogEntity(entity);
+        await LogDao.StoreLogEntity(entity, CollectionResultLogEntity.COLLECTION);
     }
     catch (e) {
         ReportError(context, e);
@@ -234,15 +230,14 @@ exports.LogCollectionResult = async function(context, collectionEntity, type) {
 }
 
 exports.LogCommand = async function(context, command, options) {
-    let collection = `all${CommandLogEntity.COLLECTION}`;
-    let entity = BuildBaseEntity(context, collection);
+    let entity = BuildBaseEntity(context);
 
     entity.Command = command;
     entity.Options = options;
-    entity.Shorthand = context.type != 'APPLICATION_COMMAND';
+    entity.Shorthand = context.type !== InteractionType.ApplicationCommand;
 
     try {
-        await LogDao.StoreLogEntity(entity);
+        await LogDao.StoreLogEntity(entity, CommandLogEntity.COLLECTION);
     }
     catch (e) {
         ReportError(context, e);

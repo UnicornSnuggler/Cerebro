@@ -10,7 +10,7 @@ const { CreateStringFromArray } = require('./arrayHelper');
 const { AttachmentBuilder, PermissionsBitField } = require('discord.js');
 
 exports.deckOfTheWeekLoop = async function deckOfTheWeekLoop(client) {
-    for (let [guildId, data] of Object.entries(ConfigurationDao.CONFIGURATION.DeckOfTheWeek)) {
+    for (let [guildId, data] of Object.entries(ConfigurationDao.CONFIGURATION.DeckOfTheWeek ?? {})) {
         let guild = client.guilds.resolve(guildId);
 
         if (guild) {
@@ -23,11 +23,12 @@ const deckOfTheWeek = exports.deckOfTheWeek = async function(guild, channels, ro
     try {
         let heroData = GenerateHero();
         
-        let heroSet = await CardDao.RetrieveWithFilters(OFFICIAL, null, null, null, null, null, false, null, null, [heroData.hero.Id], null, null, null, false);
+        let heroSet = await CardDao.RetrieveWithFilters({ origin: OFFICIAL, incomplete: false, set: [heroData.hero.Id] });
         let hero = heroSet.filter(x => x.Type == 'Hero')[0];
         let alterEgo = heroSet.filter(x => x.Type == 'Alter-Ego')[0];
         
         let card = await CardDao.RetrieveRandomCard(false, heroData.aspects, true, true);
+        if (!hero || !alterEgo || !card) return;
         
         let baseEmbed = CreateEmbed(`The hero for the **Deck of the Week** is [${hero.Name}](${BuildCardImagePath(hero)}) ([${alterEgo.Name}](${BuildCardImagePath(alterEgo)})) and the chosen aspect${heroData.aspects.length > 1 ? 's are' : ' is'} ${CreateStringFromArray(heroData.aspects.map(x => `**${x}**`))}!\n\n` +
             `The extra credit card is the ${card.Classification} ${card.Type} [${card.Name}](${BuildCardImagePath(card)}). Try using it in your build!`,
@@ -41,52 +42,51 @@ const deckOfTheWeek = exports.deckOfTheWeek = async function(guild, channels, ro
             BuildCardImagePath(card)
         ];
 
-        channels.forEach(channelId => {
+        for (const channelId of channels ?? []) {
             let channel = guild.channels.resolve(channelId);
+            if (!channel) continue;
 
-            if (channel) {
-                let permissions = guild.members.me.permissionsIn(channelId);
-                let permissionCheck = HasRequiredPermissions(guild, channel, { requireAttachFiles: true });
+            let permissions = guild.members.me.permissionsIn(channelId);
+            let permissionCheck = HasRequiredPermissions(guild, channel, { requireAttachFiles: true });
+            if (!permissionCheck?.authorized) continue;
 
-                if (permissionCheck?.authorized) {
-                    let ping = `It's time for the **Deck of the Week**!`;
+            let ping = `It's time for the **Deck of the Week**!`;
 
-                    if (role) {
-                        ping = ping.replace('\*\*Deck of the Week\*\*', `<@&${role}>`);
-                    }
+            if (role) {
+                ping = ping.replace('\*\*Deck of the Week\*\*', `<@&${role}>`);
+            }
 
-                    if (permissions.has(PermissionsBitField.Flags.CreatePublicThreads) && permissions.has(PermissionsBitField.Flags.SendMessagesInThreads)) {
-                        channel.send({
-                            embeds: [baseEmbed]
-                        })
-                        .then(message => {
-                            message.startThread({
-                                name: GetDateString(true)
-                            })
-                            .then(thread => {
-                                thread.send({
-                                    content: ping,
-                                    files: attachments,
-                                    allowedMentions: {
-                                        parse: ['roles']
-                                    }
-                                })
-                            });
-                        });
-                    }
-                    else {
-                        channel.send({
-                            content: ping,
-                            files: attachments,
-                            allowedMentions: {
-                                parse: ['roles']
-                            },
-                            embeds: [baseEmbed]
-                        });
-                    }
+            try {
+                if (permissions.has(PermissionsBitField.Flags.CreatePublicThreads) && permissions.has(PermissionsBitField.Flags.SendMessagesInThreads)) {
+                    const message = await channel.send({
+                        embeds: [baseEmbed]
+                    });
+                    const thread = await message.startThread({
+                        name: GetDateString(true)
+                    });
+                    await thread.send({
+                        content: ping,
+                        files: attachments,
+                        allowedMentions: {
+                            parse: ['roles']
+                        }
+                    });
+                }
+                else {
+                    await channel.send({
+                        content: ping,
+                        files: attachments,
+                        allowedMentions: {
+                            parse: ['roles']
+                        },
+                        embeds: [baseEmbed]
+                    });
                 }
             }
-        });
+            catch (channelErr) {
+                ReportError(null, channelErr);
+            }
+        }
     }
     catch (e) {
         ReportError(null, e);
