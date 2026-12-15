@@ -1,3 +1,4 @@
+const { ALL } = require('../constants');
 const { GroupDao } = require('./groupDao');
 const { CardEntity } = require('../models/cardEntity');
 const { NavigationCollection } = require('../models/navigationCollection');
@@ -263,11 +264,38 @@ class CardDao {
         return pool[Math.floor(Math.random() * pool.length)];
     }
 
-    static async RetrieveWithFilters(origin, author, boost, classification, cost, excludeCampaign, incomplete, pack, resource, set, text, traits, type) {
+    static async RetrieveWithFilters(filters = {}) {
         await this.EnsureLoaded();
 
+        const {
+            origin = ALL,
+            author = null,
+            boost = null,
+            classification = null,
+            cost = null,
+            excludeCampaign = false,
+            incomplete = null,
+            name = null,
+            pack = null,
+            resource = null,
+            set = null,
+            text = null,
+            traits = null,
+            type = null,
+        } = filters;
+
+        let pool = this.INDEXED_CARDS;
+
+        if (name) {
+            if (!/[a-z0-9]/i.test(name)) return [];
+
+            const nameMatches = SearchCardsByName(this.INDEXED_CARDS, this.CARD_FUSE, name, origin);
+            const matchedIds = new Set(nameMatches.map(card => card.Id));
+            pool = this.INDEXED_CARDS.filter(entry => matchedIds.has(entry.card.Id));
+        }
+
         return FilterCards(
-            this.INDEXED_CARDS,
+            pool,
             { origin, author, boost, classification, cost, excludeCampaign, incomplete, pack, resource, set, text, traits, type },
             SetDao.CAMPAIGN_SET_IDS
         );

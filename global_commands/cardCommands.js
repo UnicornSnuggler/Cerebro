@@ -2,8 +2,7 @@ const { SlashCommandBuilder, inlineCode } = require('discord.js');
 const { CardDao } = require('../dao/cardDao');
 const { PackDao } = require('../dao/packDao');
 const { SetDao } = require('../dao/setDao');
-const { ResourceConverter, IsCampaignCard, QueueCardResult, SelectCardBox } = require('../utilities/cardHelper');
-const { MatchesCardText } = require('../utilities/searchHelper');
+const { ResourceConverter, QueueCardResult, SelectCardBox } = require('../utilities/cardHelper');
 const { LogCommand } = require('../utilities/logHelper');
 const { SendContentAsEmbed, Authorized } = require('../utilities/messageHelper');
 const { ConfigurationDao } = require('../dao/configurationDao');
@@ -142,7 +141,10 @@ module.exports = {
             let packIds = packOption ? PackDao.RetrieveByNameLocally(packOption, origin).map(x => x.Id) : null;
             
             let resourceOption = context.options.getString('resource');
-            let resource = resourceOption ? ResourceConverter[resourceOption.toLowerCase()] : null;
+            let normalizedResource = resourceOption ? resourceOption.toLowerCase() : null;
+            let resource = normalizedResource
+                ? (normalizedResource === 'none' ? 'none' : ResourceConverter[normalizedResource])
+                : null;
             
             let setOption = context.options.getString('set');
             let setIds = setOption ? SetDao.RetrieveByNameLocally(setOption, origin).map(x => x.Id) : null;
@@ -172,57 +174,31 @@ module.exports = {
 
             LogCommand(context, command, null).catch(console.error);
 
+            if (name && !/[a-z0-9]/i.test(name)) {
+                SendContentAsEmbed(context, `${inlineCode(name)} is not a valid query...`);
+                return;
+            }
+
             let results = [];
 
             if ((packOption && packIds.length === 0) || (setOption && setIds.length === 0)) {
                 results = [];
             }
             else {
-                if (name) {
-                    if (!name.match(/([a-z0-9])/gi)) {
-                        SendContentAsEmbed(context, `${inlineCode(name)} is not a valid query...`);
-                        return;
-                    }
-    
-                    results = await CardDao.RetrieveByName(name, origin);
-    
-                    if (results) {
-                        if (author) results = results.filter(card => card.AuthorId === author);
-                        if (classification) {
-                            if (classification === 'aspect') {
-                                results = results.filter(card => card.Classification.toLowerCase() !== 'encounter' && card.Classification.toLowerCase() !== 'hero');
-                            }
-                            else if (classification === 'player') {
-                                results = results.filter(card => card.Classification.toLowerCase() !== 'encounter');
-                            }
-                            else {
-                                results = results.filter(card => card.Classification.toLowerCase() === classification);
-                            }
-                        }
-                        if (cost) results = results.filter(card => card.Cost && card.Cost.toLowerCase() === cost);
-                        if (excludeCampaign) results = results.filter(card => !IsCampaignCard(card));
-                        if (packIds) {
-                            results = results.filter(card => card.Printings.some(printing => packIds.includes(printing.PackId)));
-                        }
-                        if (resource) {
-                            if (resource === 'none') {
-                                results = results.filter(card => !card.Resource);
-                            }
-                            else {
-                                results = results.filter(card => card.Resource && card.Resource.toLowerCase().includes(ResourceConverter[resource]));
-                            }
-                        }
-                        if (setIds) {
-                            results = results.filter(card => card.Printings.some(printing => setIds.includes(printing.SetId)));
-                        }
-                        if (text) results = results.filter(card => MatchesCardText(card, text));
-                        if (traits) results = results.filter(card => card.Traits && traits.every(element => card.Traits.find(trait => trait.toLowerCase() === element.trim())));
-                        if (type) results = results.filter(card => card.Type.toLowerCase() === type);
-                    }
-                }
-                else {
-                    results = await CardDao.RetrieveWithFilters(origin, author, null, classification, cost, excludeCampaign, null, packIds, resource, setIds, text, traits, type);
-                }
+                results = await CardDao.RetrieveWithFilters({
+                    origin,
+                    author,
+                    classification,
+                    cost,
+                    excludeCampaign,
+                    name,
+                    pack: packIds,
+                    resource,
+                    set: setIds,
+                    text,
+                    traits,
+                    type
+                });
             }
             
             if (!results || results.length === 0) SendContentAsEmbed(context, 'No results were found for the given query...');

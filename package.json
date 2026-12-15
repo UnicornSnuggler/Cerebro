@@ -31,8 +31,5 @@
     "form-data": "^4.0.0",
     "fuse.js": "^7.5.0",
     "mongodb": "^7.10.0"
-  },
-  "devDependencies": {
-    "ravendb": "^7.2.10"
   }
 }

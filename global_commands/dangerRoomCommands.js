@@ -51,6 +51,14 @@ const AddContribution = function(contributions, authorId, packId) {
     });
 };
 
+const MergeContributions = function(target, incoming) {
+    for (let entry of incoming) {
+        if (!target.some(x => x.authorId === entry.authorId && x.packId === entry.packId)) {
+            target.push(entry);
+        }
+    }
+};
+
 const FormatScenarioName = function(result, contributions) {
     let label = `**${result.scenario.Name}**${TagUnofficial(contributions, result.scenario.PackId)}`;
     if (result.villain) {
@@ -141,15 +149,9 @@ const GenerateModulars = function(number, mojo, unofficial = false, spoilers = f
 
     let contributions = [];
 
-    for (let modular of randomModulars) {
-        if (modular.AuthorId && !contributions.includes(x => x.AuthorId === modular.AuthorId && x.PackId === modular.PackId)) {
-            let modularPack = PackDao.PACKS.find(x => x.Id === modular.PackId);
-
-            contributions.push({
-                authorId: modular.AuthorId,
-                packName: `${modularPack.Name} ${modularPack.Type}`,
-                packId: modularPack.Id
-            });
+    if (unofficial) {
+        for (let modular of randomModulars) {
+            AddContribution(contributions, modular.AuthorId, modular.PackId);
         }
     }
 
@@ -264,8 +266,6 @@ module.exports = {
             let spoilersOption = context.options.getBoolean('spoilers');
             let command = `/danger-room`;
 
-            console.log(`Spoilers are ${spoilersOption ? 'allowed' : 'disallowed'}!`);
-
             LogCommand(context, command, null).catch(console.error);
             
             if (subCommand === 'mission') {
@@ -319,17 +319,13 @@ module.exports = {
 
                 let scenarioResults = [GenerateScenario(unofficial, null, null, spoilersOption)];
                 let heroResults = [];
-                let contributions = scenarioResults[0].contributions.length > 0 ? scenarioResults[0].contributions : [];
+                let contributions = [...scenarioResults[0].contributions];
 
                 for (let i = 0; i < heroesOption; i++) {
                     let heroResult = GenerateHero(unofficial, heroResults.map(x => x.hero.Id), heroResults.filter(x => x.aspects.length === 1).map(x => x.aspects[0]));
 
                     heroResults.push(heroResult);
-                    heroResult.contributions.forEach(x => {
-                        if (!contributions.includes(x)) {
-                            contributions.push(x);
-                        }
-                    });
+                    MergeContributions(contributions, heroResult.contributions);
                 }
 
                 RandomizeGlitches(scenarioResults, heroResults, donor);
@@ -364,11 +360,7 @@ module.exports = {
                     let scenarioResult = GenerateScenario(unofficial, scenarioResults.map(x => x.scenario.Id), modularExclusions, spoilersOption);
 
                     scenarioResults.push(scenarioResult);
-                    scenarioResult.contributions.forEach(x => {
-                        if (!contributions.includes(x)) {
-                            contributions.push(x);
-                        }
-                    });
+                    MergeContributions(contributions, scenarioResult.contributions);
 
                     modularExclusions = modularExclusions.concat(scenarioResult.modulars.map(x => x.Id));
                 }
@@ -382,11 +374,7 @@ module.exports = {
                 heroResults.sort((a, b) => a.hero.Name > b.hero.Name ? 1 : -1);
 
                 for (let heroResult of heroResults) {
-                    heroResult.contributions.forEach(x => {
-                        if (!contributions.includes(x)) {
-                            contributions.push(x);
-                        }
-                    });
+                    MergeContributions(contributions, heroResult.contributions);
                 }
 
                 let content = '**D**:> Executing [CLOBBERIN\'] challenge subroutine...' +

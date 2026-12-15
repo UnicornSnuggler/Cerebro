@@ -79,7 +79,7 @@ const BuildEmbed = exports.BuildEmbed = function(card, alternateArt = null, spoi
 
     let currentPrinting = GetPrintingByArtificialId(card, alternateArt ?? card.Id);
 
-    if (currentPrinting.Flavor) {
+    if (currentPrinting?.Flavor) {
         let escapedFlavor = escapeMarkdown(currentPrinting.Flavor);
 
         body.push(SpoilerIfSpoilerTagged(ItalicizeText(escapedFlavor), card.SpoilerTag && !spoilerFree));
@@ -88,12 +88,12 @@ const BuildEmbed = exports.BuildEmbed = function(card, alternateArt = null, spoi
     if (card.ArtificialPackId) {
         let emojiPack = PackDao.PACKS.find(x => x.Id === card.ArtificialPackId);
 
-        body.push(`${emojiPack.Emoji} **${emojiPack.Name}**`);
+        if (emojiPack) body.push(`${emojiPack.Emoji} **${emojiPack.Name}**`);
     }
-    else {
+    else if (currentPrinting) {
         let emojiPack = PackDao.PACKS.find(x => x.Id === currentPrinting.PackId);
 
-        if (emojiPack.Emoji) {
+        if (emojiPack?.Emoji) {
             body.push(`${emojiPack.Emoji} **${emojiPack.Name}**`);
         }
     }
@@ -112,9 +112,6 @@ const BuildEmbed = exports.BuildEmbed = function(card, alternateArt = null, spoi
     embed.setDescription(description.join('\n\n'));
     embed.setFooter({ text: BuildFooter(card, spoilerFree) });
 
-    let printing = GetPrintingByArtificialId(card, alternateArt ?? card.Id);
-    let pack = PackDao.PACKS.find(x => x.Id === printing.PackId);
-    
     if (spoilerFree || !card.SpoilerTag) embed.setThumbnail(image);
 
     return embed;
@@ -124,17 +121,22 @@ const BuildCredits = exports.BuildCredits = function(card) {
     let credits = [];
 
     if (card.Artists) {
-        let list = CreateStringFromArray(card.Artists.map(x => bold(ArtistDao.ARTISTS.find(y => y.Id === x).Name)), ', ', false);
+        let artistNames = card.Artists
+            .map(x => ArtistDao.ARTISTS.find(y => y.Id === x)?.Name)
+            .filter(Boolean)
+            .map(name => bold(name));
 
-        credits.push(`${ARTIST_EMOJI} ${list}`);
+        if (artistNames.length > 0) {
+            credits.push(`${ARTIST_EMOJI} ${CreateStringFromArray(artistNames, ', ', false)}`);
+        }
     }
 
     if (!card.Official) {
-        let pack = PackDao.PACKS.find(x => x.Id === GetPrintingByArtificialId(card, card.Id).PackId);
-        
-        
+        let printing = GetPrintingByArtificialId(card, card.Id);
+        let pack = printing ? PackDao.PACKS.find(x => x.Id === printing.PackId) : null;
+
         credits.push(`${bold('Author')}: <@${card.AuthorId}>`);
-        switch (pack.ReleaseStatus) {
+        switch (pack?.ReleaseStatus) {
             case 3:
                 credits.push(`${REVIEWING_EMOJI} Pending council review...`);
                 break;
@@ -173,12 +175,12 @@ const BuildFooter = exports.BuildFooter = function(card, spoilerFree = false) {
 
 const BuildHeader = exports.BuildHeader = function(card) {
     let description = card.Type;
-    let setId = GetPrintingByArtificialId(card, card.Id).SetId ?? null;
+    let setId = GetPrintingByArtificialId(card, card.Id)?.SetId ?? null;
     
     if (setId) {
         let set = SetDao.SETS.find(x => x.Id === setId);
 
-        if (card.Classification === 'Hero' && !['Alter-Ego', 'Hero'].includes(card.Type)) description = `${set.Name} ${description}`;
+        if (set && card.Classification === 'Hero' && !['Alter-Ego', 'Hero'].includes(card.Type)) description = `${set.Name} ${description}`;
     }
     else description = `${card.Classification} ${description}`;
 
@@ -205,9 +207,6 @@ const BuildRulesEmbed = exports.BuildRulesEmbed = function(card, alternateArt = 
     embed.setURL(image);
     embed.setFooter({ text: BuildFooter(card, spoilerFree) });
 
-    let printing = GetPrintingByArtificialId(card, alternateArt ?? card.Id);
-    let pack = PackDao.PACKS.find(x => x.Id === printing.PackId);
-    
     if (spoilerFree || !card.SpoilerTag) embed.setThumbnail(image);
 
     return embed;
@@ -285,13 +284,15 @@ let CreateSelectBox = exports.CreateSelectBox = function(cards) {
     
     for (let card of cards) {
         let description = card.Type;
-        let setId = GetPrintingByArtificialId(card, card.Id).SetId ?? null;
+        let setId = GetPrintingByArtificialId(card, card.Id)?.SetId ?? null;
         
         if (setId) {
             let set = SetDao.SETS.find(x => x.Id === setId);
 
-            if (card.Classification === 'Hero' && !['Alter-Ego', 'Hero'].includes(card.Type)) description = `${set.Name} ${description}`;
-            else if (card.Classification === 'Encounter') description = `${description} (${set.Name})`;
+            if (set) {
+                if (card.Classification === 'Hero' && !['Alter-Ego', 'Hero'].includes(card.Type)) description = `${set.Name} ${description}`;
+                else if (card.Classification === 'Encounter') description = `${description} (${set.Name})`;
+            }
         }
         else description = `${card.Classification} ${description}`;
         
@@ -345,7 +346,7 @@ const EvaluateRules = exports.EvaluateRules = function(card) {
         }
     }
 
-    return rules.length > 0 ? [...new Set(rules)] : null;
+    return rules.length > 0 ? rules : null;
 }
 
 const FindUniqueArts = exports.FindUniqueArts = function(card) {
@@ -388,12 +389,12 @@ exports.ShareGroups = function(thisCard, thatCard) {
     return thisCard.GroupId && thatCard.GroupId && thisCard.GroupId == thatCard.GroupId;
 }
 
-const Imbibe = exports.Imbibe = function(context, card, currentArtStyle, currentFace, currentElement, collection, rulesToggle, artToggle, message = null, spoilerToggle = false) {
+const Imbibe = exports.Imbibe = async function(context, card, currentArtStyle, currentFace, currentElement, collection, rulesToggle, artToggle, message = null, spoilerToggle = false) {
     try {
         let navigationRow = new ActionRowBuilder();
         let toggleRow = new ActionRowBuilder();
 
-        let spoilerOverride = (!context.guildId || (ConfigurationDao.CONFIGURATION.SpoilerExceptions[context.guildId] && ConfigurationDao.CONFIGURATION.SpoilerExceptions[context.guildId].includes(context.channelId)));
+        let spoilerOverride = (!context.guildId || (ConfigurationDao.CONFIGURATION.SpoilerExceptions?.[context.guildId] && ConfigurationDao.CONFIGURATION.SpoilerExceptions[context.guildId].includes(context.channelId)));
 
         let artStyles = FindUniqueArts(card);
 
@@ -407,7 +408,7 @@ const Imbibe = exports.Imbibe = function(context, card, currentArtStyle, current
             
             navigationRow.addComponents(new ButtonBuilder()
                 .setCustomId('nextElement')
-                .setLabel(`Next  ${collection.tag}`)
+                .setLabel(`Next ${collection.tag}`)
                 .setStyle(style));
         }
 
@@ -445,8 +446,6 @@ const Imbibe = exports.Imbibe = function(context, card, currentArtStyle, current
             .setLabel('Clear Buttons')
             .setStyle(ButtonStyle.Danger));
 
-        let promise;
-
         let artificialId = artStyles[currentArtStyle];
 
         let components = [];
@@ -478,23 +477,24 @@ const Imbibe = exports.Imbibe = function(context, card, currentArtStyle, current
             files: files
         };
 
-        if (message) promise = message.edit(messageOptions);
-        else promise = SendMessageWithOptions(context, messageOptions, !spoilerOverride && spoilerToggle);
-            
-        promise.then((message) => {
-            if (!message) return;
+        let sentMessage = message
+            ? await message.edit(messageOptions)
+            : await SendMessageWithOptions(context, messageOptions, !spoilerOverride && spoilerToggle);
 
-            const collector = message.createMessageComponentCollector({ componentType: ComponentType.Button, time: INTERACT_TIMEOUT * SECOND_MILLIS });
+        if (!sentMessage) return;
 
-            collector.on('collect', async i => {
+        const collector = sentMessage.createMessageComponentCollector({ componentType: ComponentType.Button, idle: INTERACT_TIMEOUT * SECOND_MILLIS });
+
+        collector.on('collect', async i => {
+            try {
                 let userId = GetUserIdFromContext(context);
 
                 if (i.customId === 'toggleSpoiler') {
-                    Imbibe(i, card, currentArtStyle, currentFace, currentElement, collection, rulesToggle, artToggle, null, true);
+                    await Imbibe(i, card, currentArtStyle, currentFace, currentElement, collection, rulesToggle, artToggle, null, true);
                 }
                 else if (i.user.id === userId) {
                     if (i.customId === 'clearComponents') {
-                        await i.deferUpdate();
+                        await i.deferUpdate().catch(() => {});
                         collector.stop('cancellation');
                         return;
                     }
@@ -519,7 +519,7 @@ const Imbibe = exports.Imbibe = function(context, card, currentArtStyle, current
                     let nextCollection = collection;
                     let nextRulesToggle = rulesToggle;
                     let nextArtToggle = artToggle;
-                    let nextMessage = spoilerToggle ? null : message;
+                    let nextMessage = spoilerToggle ? null : sentMessage;
                     let nextSpoilerToggle = spoilerToggle;
 
                     switch (i.customId) {
@@ -582,16 +582,21 @@ const Imbibe = exports.Imbibe = function(context, card, currentArtStyle, current
                             break;
                     }
 
-                    Imbibe(context, nextCard, nextArtStyle, nextFace, nextElement, nextCollection, nextRulesToggle, nextArtToggle, nextMessage, nextSpoilerToggle);
+                    await Imbibe(context, nextCard, nextArtStyle, nextFace, nextElement, nextCollection, nextRulesToggle, nextArtToggle, nextMessage, nextSpoilerToggle);
                 }
-                else i.reply({embeds: [CreateEmbed(INTERACT_APOLOGY)], flags: MessageFlags.Ephemeral});
-            });
+                else {
+                    await i.reply({ embeds: [CreateEmbed(INTERACT_APOLOGY)], flags: MessageFlags.Ephemeral }).catch(() => {});
+                }
+            }
+            catch (e) {
+                ReportError(context, e);
+            }
+        });
 
-            collector.on('end', async (i, reason) => {
-                if (!spoilerToggle && reason !== 'navigation') {
-                    await RemoveComponents(message, null, !artToggle);
-                }
-            });
+        collector.on('end', async (collected, reason) => {
+            if (!spoilerToggle && reason !== 'navigation') {
+                await RemoveComponents(sentMessage, null, !artToggle);
+            }
         });
     }
     catch (e) {
@@ -601,7 +606,7 @@ const Imbibe = exports.Imbibe = function(context, card, currentArtStyle, current
 
 let QueueCompiledResult = exports.QueueCompiledResult = async function(context, cards, message = null, missing = null, pageNumber = 0) {
     try {
-        let spoilerOverride = (!context.guildId || (ConfigurationDao.CONFIGURATION.SpoilerExceptions[context.guildId] && ConfigurationDao.CONFIGURATION.SpoilerExceptions[context.guildId].includes(context.channelId)));
+        let spoilerOverride = (!context.guildId || (ConfigurationDao.CONFIGURATION.SpoilerExceptions?.[context.guildId] && ConfigurationDao.CONFIGURATION.SpoilerExceptions[context.guildId].includes(context.channelId)));
 
         let content = [];
         let overload = false;
@@ -682,24 +687,23 @@ let QueueCompiledResult = exports.QueueCompiledResult = async function(context, 
             failIfNotExists: false
         };
 
-        let promise;
-        
-        if (message) promise = message.edit(messageOptions);
-        else promise = context.channel.send(messageOptions);
+        let sentMessage = message
+            ? await message.edit(messageOptions)
+            : await context.channel.send(messageOptions);
 
-        promise.then((message) => {
-            if (!overload) {
-                return;
-            }
+        if (!sentMessage || !overload) {
+            return;
+        }
 
-            const collector = message.createMessageComponentCollector({ componentType: ComponentType.Button, time: INTERACT_TIMEOUT * SECOND_MILLIS });
+        const collector = sentMessage.createMessageComponentCollector({ componentType: ComponentType.Button, idle: INTERACT_TIMEOUT * SECOND_MILLIS });
 
-            collector.on('collect', async i => {
+        collector.on('collect', async i => {
+            try {
                 let userId = GetUserIdFromContext(context);
 
                 if (i.user.id === userId) {
                     if (i.customId === 'clearComponents') {
-                        await i.deferUpdate();
+                        await i.deferUpdate().catch(() => {});
                         collector.stop('cancellation');
                         return;
                     }
@@ -740,16 +744,21 @@ let QueueCompiledResult = exports.QueueCompiledResult = async function(context, 
                             break;
                     }
 
-                    QueueCompiledResult(context, cards, message, missing, nextPageNumber);
+                    await QueueCompiledResult(context, cards, sentMessage, missing, nextPageNumber);
                 }
-                else i.reply({embeds: [CreateEmbed(INTERACT_APOLOGY)], flags: MessageFlags.Ephemeral});
-            });
+                else {
+                    await i.reply({ embeds: [CreateEmbed(INTERACT_APOLOGY)], flags: MessageFlags.Ephemeral }).catch(() => {});
+                }
+            }
+            catch (e) {
+                ReportError(context, e);
+            }
+        });
 
-            collector.on('end', async (i, reason) => {
-                if (reason !== 'navigation') {
-                    await RemoveComponents(message, null, false, false);
-                }
-            });
+        collector.on('end', async (collected, reason) => {
+            if (reason !== 'navigation') {
+                await RemoveComponents(sentMessage, null, false, false);
+            }
         });
     }
     catch(e) {

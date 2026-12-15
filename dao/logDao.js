@@ -41,18 +41,12 @@ class LogDao {
         return results.length > 0 ? results : null;
     }
 
-    static async StoreLogEntity(logEntity) {
+    static async StoreLogEntity(logEntity, targetCollection = CommandLogEntity.COLLECTION) {
         if ([WIZARD, ACOLYTE].includes(logEntity.UserId)) return;
 
-        const ravenCollection = logEntity['@metadata']?.['@collection'];
-        const targetCollection = INDEX_TO_MODEL[ravenCollection]?.collection
-            ?? (ravenCollection ? ravenCollection.replace(/^all/, '') : CommandLogEntity.COLLECTION);
-
-        const { '@metadata': _meta, id: _legacyId, ...fields } = logEntity;
         const id = randomUUID();
-
         const collection = await GetMongoCollection(MONGO_DATABASE, targetCollection);
-        await collection.insertOne({ _id: id, ...fields });
+        await collection.insertOne({ _id: id, ...logEntity });
 
         console.log(`Stored '${id}' into '${targetCollection}'!`);
     }

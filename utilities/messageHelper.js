@@ -228,7 +228,7 @@ exports.PromptSelection = async function({
 
         return await new Promise((resolve) => {
             let result = null;
-            let collectorOptions = { time: timeoutSeconds * SECOND_MILLIS };
+            let collectorOptions = { idle: timeoutSeconds * SECOND_MILLIS };
 
             if (selectMenu && buttons.length === 0) collectorOptions.componentType = ComponentType.StringSelect;
             else if (!selectMenu && buttons.length > 0) collectorOptions.componentType = ComponentType.Button;

@@ -111,6 +111,10 @@ exports.FEATURE_QUESTIONS = {
     }
 };
 
+const FormatRequestShortId = function(id) {
+    return id ? id.slice(-12) : '';
+}
+
 exports.BuildEntity = function(userId, type) {
     let entity = {
         Deleted: false,
@@ -122,10 +126,7 @@ exports.BuildEntity = function(userId, type) {
         Timestamp: Date.now(),
         Title: null,
         Type: type,
-        UserId: userId,
-        '@metadata': {
-            '@collection': `${type}requests`
-        }
+        UserId: userId
     };
 
     return entity;
@@ -142,7 +143,7 @@ exports.BuildRequestListEmbed = function(results, type, scale) {
         results.sort((a, b) => a.Timestamp - b.Timestamp);
     
         results.forEach(result => {
-            let id = result.Id.substring(24);
+            let id = FormatRequestShortId(result.Id);
             let flagKey = Object.keys(FLAG_TYPES).find(key => FLAG_TYPES[key] === result.Flag);
     
             resultEntries.push({
@@ -160,7 +161,7 @@ exports.BuildRequestListEmbed = function(results, type, scale) {
 const DeleteRequest = async function(context, request) {
     await RequestDao.DeleteRequestById(request.Id);
 
-    let id = request.Id.substring(24);
+    let id = FormatRequestShortId(request.Id);
 
     let embed = CreateEmbed(`Request \`${id}\` has been deleted...`, COLORS.Basic);
 
@@ -178,42 +179,41 @@ const DenyRequest = async function(context, request) {
 }
 
 const TrashRequest = async function(context, request, newFlag, inputConfirmation = null) {
-    let buttonRow = new ActionRowBuilder();
+    try {
+        let buttonRow = new ActionRowBuilder();
 
-    if (inputConfirmation) {
+        if (inputConfirmation) {
+            buttonRow.addComponents(new ButtonBuilder()
+                .setCustomId('yes')
+                .setLabel(`Yes`)
+                .setStyle(ButtonStyle.Success));
+
+            buttonRow.addComponents(new ButtonBuilder()
+                .setCustomId('no')
+                .setLabel(`No`)
+                .setStyle(ButtonStyle.Secondary));
+        }
+
         buttonRow.addComponents(new ButtonBuilder()
-            .setCustomId('yes')
-            .setLabel(`Yes`)
-            .setStyle(ButtonStyle.Success));
+            .setCustomId('cancel')
+            .setLabel('Cancel')
+            .setStyle(ButtonStyle.Danger));
 
-        buttonRow.addComponents(new ButtonBuilder()
-            .setCustomId('no')
-            .setLabel(`No`)
-            .setStyle(ButtonStyle.Secondary));
-    }
+        let id = FormatRequestShortId(request.Id);
 
-    buttonRow.addComponents(new ButtonBuilder()
-        .setCustomId('cancel')
-        .setLabel('Cancel')
-        .setStyle(ButtonStyle.Danger));
+        let prompt = inputConfirmation ? `Your reason is as follows:\n\n${QuoteText(inputConfirmation)}\n\nIs this what you want to submit?` : `Please enter the reason that request \`${id}\` is being marked as **${newFlag}**.`;
 
-    let id = request.Id.substring(24);
+        let embed = CreateEmbed(prompt, COLORS.Basic);
 
-    let prompt = inputConfirmation ? `Your reason is as follows:\n\n${QuoteText(inputConfirmation)}\n\nIs this what you want to submit?` : `Please enter the reason that request \`${id}\` is being marked as **${newFlag}**.`;
+        let messageOptions = {
+            components: [buttonRow],
+            embeds: [embed]
+        };
 
-    let embed = CreateEmbed(prompt, COLORS.Basic);
-
-    let messageOptions = {
-        components: [buttonRow],
-        embeds: [embed]
-    };
-
-    let promise = context.followUp(messageOptions);
-        
-    promise.then((message) => {
+        let message = await context.followUp(messageOptions);
         let messageCollector = null;
 
-        const buttonCollector = message.createMessageComponentCollector({ componentType: ComponentType.Button, time: PROMPT_TIMEOUT * MINUTE_MILLIS });
+        const buttonCollector = message.createMessageComponentCollector({ componentType: ComponentType.Button, idle: PROMPT_TIMEOUT * MINUTE_MILLIS });
 
         if (!inputConfirmation) {
             let userId = GetUserIdFromContext(context);
@@ -221,19 +221,25 @@ const TrashRequest = async function(context, request, newFlag, inputConfirmation
             messageCollector = context.channel.createMessageCollector({
                 filter: m => m.author.id === userId && m.content.trim().length > 0,
                 max: 1,
-                time: PROMPT_TIMEOUT * MINUTE_MILLIS
+                idle: PROMPT_TIMEOUT * MINUTE_MILLIS
             });
 
-            messageCollector.on('collect', i => {
-                messageCollector.stop('collected');
-                buttonCollector.stop(null);
-                TrashRequest(context, request, newFlag, i.content);
+            messageCollector.on('collect', async m => {
+                try {
+                    messageCollector.stop('collected');
+                    buttonCollector.stop(null);
+                    await TrashRequest(context, request, newFlag, m.content);
+                }
+                catch (e) {
+                    ReportError(context, e);
+                }
             });
         }
 
-        buttonCollector.on('collect', i => {
-            i.deferUpdate()
-            .then(async () => {
+        buttonCollector.on('collect', async i => {
+            try {
+                await i.deferUpdate().catch(() => {});
+
                 let userId = GetUserIdFromContext(context);
 
                 if (i.user.id === userId) {
@@ -242,11 +248,11 @@ const TrashRequest = async function(context, request, newFlag, inputConfirmation
                         case 'no':
                             if (i.customId === 'no') {
                                 buttonCollector.stop(null);
-                                TrashRequest(context, request, newFlag);
+                                await TrashRequest(context, request, newFlag);
                             }
                             else {
                                 buttonCollector.stop(null);
-                                UpdateRequestFlag(context, request, newFlag, inputConfirmation);
+                                await UpdateRequestFlag(context, request, newFlag, inputConfirmation);
                             }
                             break;
                         case 'cancel':
@@ -257,15 +263,18 @@ const TrashRequest = async function(context, request, newFlag, inputConfirmation
                     }
                 }
                 else {
-                    i.followUp({
+                    await i.followUp({
                         embeds: [CreateEmbed(INTERACT_APOLOGY, COLORS.Basic)],
                         flags: MessageFlags.Ephemeral
-                    });
+                    }).catch(() => {});
                 }
-            });
+            }
+            catch (e) {
+                ReportError(context, e);
+            }
         });
 
-        buttonCollector.on('end', async (i, notification) => {
+        buttonCollector.on('end', async (collected, notification) => {
             if (messageCollector && !messageCollector.ended) {
                 messageCollector.stop('ended');
             }
@@ -273,35 +282,38 @@ const TrashRequest = async function(context, request, newFlag, inputConfirmation
             await RemoveComponents(message, null);
 
             if (notification) {
-                let prompt = notification === 'time' ? TIMEOUT_APOLOGY : notification;
-                let embed = CreateEmbed(prompt, COLORS.Basic);
+                let endPrompt = notification === 'idle' || notification === 'time' ? TIMEOUT_APOLOGY : notification;
+                let endEmbed = CreateEmbed(endPrompt, COLORS.Basic);
 
-                context.followUp({
-                    embeds: [embed]
-                });
+                await context.followUp({
+                    embeds: [endEmbed]
+                }).catch(() => {});
             }
         });
-    });
+    }
+    catch (e) {
+        ReportError(context, e);
+    }
 }
 
 const UpdateRequestFlag = async function(context, request, newFlag, reasoning = null) {
     try {
         await RequestDao.UpdateRequestFlagById(request.Id, newFlag, reasoning);
     
-        let id = request.Id.substring(24);
+        let id = FormatRequestShortId(request.Id);
     
         let embed = CreateEmbed(`Request \`${id}\` has been marked as **${newFlag}**!`, COLORS.Basic);
     
-        context.followUp({
+        await context.followUp({
             embeds: [embed]
         });
     
-        MessageModerators(context, `${context.user} has marked request \`${id}\` as **${newFlag}**!`);
+        await MessageModerators(context, `${context.user} has marked request \`${id}\` as **${newFlag}**!`);
     
         let user = await GetUser(context, request.UserId);
     
         if (user && user !== context.user) {
-            DirectMessageUser(user, `Request \`${id}\` has been marked as **${newFlag}**!`);
+            await DirectMessageUser(user, `Request \`${id}\` has been marked as **${newFlag}**!`);
         }
     }
     catch (e) {
@@ -335,10 +347,11 @@ const ProcessRequest = exports.ProcessRequest = async function(context, requestE
 
         if (type === QUESTION_TYPES.completion) {
             let id = await SubmitRequest(context, requestEntity);
+            let shortId = FormatRequestShortId(id);
             
-            let embed = CreateEmbed(`Thank you for your submission! Your request ID is \`${id.substring(24)}\`.\n\nYou'll receive a notification when the status of your request changes, but you can review the status of your request at any time using the command \`/request review id:${id.substring(24)}\`!`, COLORS.Basic);
+            let embed = CreateEmbed(`Thank you for your submission! Your request ID is \`${shortId}\`.\n\nYou'll receive a notification when the status of your request changes, but you can review the status of your request at any time using the command \`/request review id:${shortId}\`!`, COLORS.Basic);
 
-            dmChannel.send({
+            await dmChannel.send({
                 embeds: [embed]
             });
 
@@ -371,94 +384,100 @@ const ProcessRequest = exports.ProcessRequest = async function(context, requestE
             embeds: [embed]
         };
 
-        let promise = dmChannel.send(messageOptions);
-            
-        promise.then((message) => {
-            let messageCollector = null;
+        let message = await dmChannel.send(messageOptions);
+        let messageCollector = null;
 
-            const buttonCollector = message.createMessageComponentCollector({ componentType: ComponentType.Button, time: PROMPT_TIMEOUT * MINUTE_MILLIS });
+        const buttonCollector = message.createMessageComponentCollector({ componentType: ComponentType.Button, idle: PROMPT_TIMEOUT * MINUTE_MILLIS });
 
-            if (type === QUESTION_TYPES.userInput && inputConfirmation === null) {
-                messageCollector = dmChannel.createMessageCollector({
-                    filter: m => m.author.id === user.id && m.content.trim().length > 0,
-                    max: 1,
-                    time: PROMPT_TIMEOUT * MINUTE_MILLIS
-                });
+        if (type === QUESTION_TYPES.userInput && inputConfirmation === null) {
+            messageCollector = dmChannel.createMessageCollector({
+                filter: m => m.author.id === user.id && m.content.trim().length > 0,
+                max: 1,
+                idle: PROMPT_TIMEOUT * MINUTE_MILLIS
+            });
 
-                messageCollector.on('collect', i => {
+            messageCollector.on('collect', async m => {
+                try {
                     messageCollector.stop('collected');
                     buttonCollector.stop(null);
-                    ProcessRequest(context, requestEntity, dmChannel, user, questionSet, currentQuestionId, i.content);
-                });
-            }
+                    await ProcessRequest(context, requestEntity, dmChannel, user, questionSet, currentQuestionId, m.content);
+                }
+                catch (e) {
+                    ReportError(context, e);
+                }
+            });
+        }
 
-            buttonCollector.on('collect', i => {
-                i.deferUpdate()
-                .then(async () => {
-                    switch (i.customId) {
-                        case 'yes':
-                        case 'no':
-                            if (type === QUESTION_TYPES.yesNoFailure) {
-                                if (currentQuestion.desiredAnswer === i.customId) {
-                                    if (currentQuestion.fieldName) {
-                                        requestEntity[currentQuestion.fieldName] = currentQuestion.fieldValue;
-                                    }
+        buttonCollector.on('collect', async i => {
+            try {
+                await i.deferUpdate().catch(() => {});
 
-                                    ProcessRequest(context, requestEntity, dmChannel, user, questionSet, currentQuestionId + 1);
-                                    buttonCollector.stop(null);
-                                }
-                                else {
-                                    buttonCollector.stop(currentQuestion.conclusion);
-                                }
-                            }
-                            else if (type === QUESTION_TYPES.yesNoContinue) {
+                switch (i.customId) {
+                    case 'yes':
+                    case 'no':
+                        if (type === QUESTION_TYPES.yesNoFailure) {
+                            if (currentQuestion.desiredAnswer === i.customId) {
                                 if (currentQuestion.fieldName) {
                                     requestEntity[currentQuestion.fieldName] = currentQuestion.fieldValue;
                                 }
 
-                                ProcessRequest(context, requestEntity, dmChannel, user, questionSet, currentQuestion[i.customId]);
                                 buttonCollector.stop(null);
+                                await ProcessRequest(context, requestEntity, dmChannel, user, questionSet, currentQuestionId + 1);
                             }
                             else {
-                                if (i.customId === 'no') {
-                                    ProcessRequest(context, requestEntity, dmChannel, user, questionSet, currentQuestionId);
-                                    buttonCollector.stop(null);
-                                }
-                                else {
-                                    if (currentQuestion.fieldName) {
-                                        requestEntity[currentQuestion.fieldName] = inputConfirmation;
-                                    }
-
-                                    ProcessRequest(context, requestEntity, dmChannel, user, questionSet, currentQuestionId + 1);
-                                    buttonCollector.stop(null);
-                                }
+                                buttonCollector.stop(currentQuestion.conclusion);
                             }
-                            break;
-                        case 'cancel':
-                            buttonCollector.stop('The request was canceled...');
-                            break;
-                        default:
-                            break;
-                    }
-                });
-            });
+                        }
+                        else if (type === QUESTION_TYPES.yesNoContinue) {
+                            if (currentQuestion.fieldName) {
+                                requestEntity[currentQuestion.fieldName] = currentQuestion.fieldValue;
+                            }
 
-            buttonCollector.on('end', async (i, notification) => {
-                if (messageCollector && !messageCollector.ended) {
-                    messageCollector.stop('ended');
+                            buttonCollector.stop(null);
+                            await ProcessRequest(context, requestEntity, dmChannel, user, questionSet, currentQuestion[i.customId]);
+                        }
+                        else {
+                            if (i.customId === 'no') {
+                                buttonCollector.stop(null);
+                                await ProcessRequest(context, requestEntity, dmChannel, user, questionSet, currentQuestionId);
+                            }
+                            else {
+                                if (currentQuestion.fieldName) {
+                                    requestEntity[currentQuestion.fieldName] = inputConfirmation;
+                                }
+
+                                buttonCollector.stop(null);
+                                await ProcessRequest(context, requestEntity, dmChannel, user, questionSet, currentQuestionId + 1);
+                            }
+                        }
+                        break;
+                    case 'cancel':
+                        buttonCollector.stop('The request was canceled...');
+                        break;
+                    default:
+                        break;
                 }
+            }
+            catch (e) {
+                ReportError(context, e);
+            }
+        });
 
-                await RemoveComponents(message, null);
+        buttonCollector.on('end', async (collected, notification) => {
+            if (messageCollector && !messageCollector.ended) {
+                messageCollector.stop('ended');
+            }
 
-                if (notification) {
-                    let prompt = notification === 'time' ? TIMEOUT_APOLOGY : notification;
-                    let embed = CreateEmbed(prompt, COLORS.Basic);
+            await RemoveComponents(message, null);
 
-                    dmChannel.send({
-                        embeds: [embed]
-                    });
-                }
-            });
+            if (notification) {
+                let endPrompt = notification === 'idle' || notification === 'time' ? TIMEOUT_APOLOGY : notification;
+                let endEmbed = CreateEmbed(endPrompt, COLORS.Basic);
+
+                await dmChannel.send({
+                    embeds: [endEmbed]
+                }).catch(() => {});
+            }
         });
     }
     catch (e) {
@@ -482,49 +501,51 @@ const SendConfirmation = async function(context, request, prompt, operation) {
 
         let embed = CreateEmbed(prompt, COLORS.Basic);
 
-        let promise = context.followUp({
+        let message = await context.followUp({
             components: [buttonRow],
             embeds: [embed]
         });
 
-        promise.then((message) => {
-            const buttonCollector = message.createMessageComponentCollector({ componentType: ComponentType.Button, time: PROMPT_TIMEOUT * MINUTE_MILLIS });
+        const buttonCollector = message.createMessageComponentCollector({ componentType: ComponentType.Button, idle: PROMPT_TIMEOUT * MINUTE_MILLIS });
 
-            buttonCollector.on('collect', i => {
-                i.deferUpdate()
-                .then(async () => {
-                    let userId = GetUserIdFromContext(context);
+        buttonCollector.on('collect', async i => {
+            try {
+                await i.deferUpdate().catch(() => {});
 
-                    if (i.user.id === userId) {
-                        if (i.customId === 'yes') {
-                            buttonCollector.stop(null);
-                            operation(context, request);
-                        }
-                        else {
-                            buttonCollector.stop('The operation was canceled...');
-                        }
+                let userId = GetUserIdFromContext(context);
+
+                if (i.user.id === userId) {
+                    if (i.customId === 'yes') {
+                        buttonCollector.stop(null);
+                        await operation(context, request);
                     }
                     else {
-                        i.followUp({
-                            embeds: [CreateEmbed(INTERACT_APOLOGY, COLORS.Basic)],
-                            flags: MessageFlags.Ephemeral
-                        });
+                        buttonCollector.stop('The operation was canceled...');
                     }
-                });
-            });
-
-            buttonCollector.on('end', async (i, notification) => {
-                await RemoveComponents(message, null);
-
-                if (notification) {
-                    let prompt = notification === 'time' ? TIMEOUT_APOLOGY : notification;
-                    let embed = CreateEmbed(prompt, COLORS.Basic);
-
-                    context.followUp({
-                        embeds: [embed]
-                    });
                 }
-            });
+                else {
+                    await i.followUp({
+                        embeds: [CreateEmbed(INTERACT_APOLOGY, COLORS.Basic)],
+                        flags: MessageFlags.Ephemeral
+                    }).catch(() => {});
+                }
+            }
+            catch (e) {
+                ReportError(context, e);
+            }
+        });
+
+        buttonCollector.on('end', async (collected, notification) => {
+            await RemoveComponents(message, null);
+
+            if (notification) {
+                let endPrompt = notification === 'idle' || notification === 'time' ? TIMEOUT_APOLOGY : notification;
+                let endEmbed = CreateEmbed(endPrompt, COLORS.Basic);
+
+                await context.followUp({
+                    embeds: [endEmbed]
+                }).catch(() => {});
+            }
         });
     }
     catch (e) {
@@ -540,7 +561,7 @@ exports.SendRequestEmbed = async function(context, request, moderator, owner) {
 
         let components = [];
 
-        let id = request.Id.substring(24);
+        let id = FormatRequestShortId(request.Id);
         let flagKey = Object.keys(FLAG_TYPES).find(key => FLAG_TYPES[key] === request.Flag);
 
         let description = `**Author**: <@${request.UserId}>` +
@@ -589,7 +610,7 @@ exports.SendRequestEmbed = async function(context, request, moderator, owner) {
                 .setStyle(ButtonStyle.Danger));
         }
 
-        if (adminRow.components.length > 0 || moderatorRow.components > 0) {
+        if (adminRow.components.length > 0 || moderatorRow.components.length > 0) {
             defaultRow.addComponents(new ButtonBuilder()
                 .setCustomId('clearComponents')
                 .setLabel('Clear Buttons')
@@ -600,75 +621,78 @@ exports.SendRequestEmbed = async function(context, request, moderator, owner) {
             if (x.components.length > 0) components.push(x);
         });
 
-        let promise = context.user.send({
+        let message = await context.user.send({
             components: components,
             embeds: [embed]
         });
 
-        promise.then((message) => {
-            if (components.length > 0) {
-                const buttonCollector = message.createMessageComponentCollector({ componentType: ComponentType.Button, time: PROMPT_TIMEOUT * MINUTE_MILLIS });
-        
-                buttonCollector.on('collect', i => {
-                    i.deferUpdate()
-                    .then(async () => {
-                        let userId = GetUserIdFromContext(context);
-        
-                        if (i.user.id === userId) {
-                            switch (i.customId) {
-                                case 'clearComponents':
-                                    buttonCollector.stop(null);
-                                    break;
-                                case 'delete':
-                                    buttonCollector.stop(null);
-                                    SendConfirmation(i, request, 'Are you sure you want to delete this request?', DeleteRequest);
-                                    break;
-                                case 'banished':
-                                    buttonCollector.stop(null);
-                                    SendConfirmation(i, request, `Are you sure you want to mark request \`${id}\` as **${FLAG_TYPES.banished}**?`, BanishRequest);
-                                    break;
-                                case 'denied':
-                                    buttonCollector.stop(null);
-                                    SendConfirmation(i, request, `Are you sure you want to mark request \`${id}\` as **${FLAG_TYPES.denied}**?`, DenyRequest);
-                                    break;
-                                case 'approved':
-                                case 'complete':
-                                case 'inProgress':
-                                    buttonCollector.stop(null);
-                                    await UpdateRequestFlag(i, request, FLAG_TYPES[i.customId]);
-                                    break;
-                                default:
-                                    let embed = CreateEmbed('Not yet implemented!', COLORS.Basic);
-                    
-                                    i.followUp({
-                                        embeds: [embed],
-                                        flags: MessageFlags.Ephemeral
-                                    });
-                                    break;
+        if (components.length > 0) {
+            const buttonCollector = message.createMessageComponentCollector({ componentType: ComponentType.Button, idle: PROMPT_TIMEOUT * MINUTE_MILLIS });
+    
+            buttonCollector.on('collect', async i => {
+                try {
+                    await i.deferUpdate().catch(() => {});
+
+                    let userId = GetUserIdFromContext(context);
+    
+                    if (i.user.id === userId) {
+                        switch (i.customId) {
+                            case 'clearComponents':
+                                buttonCollector.stop(null);
+                                break;
+                            case 'delete':
+                                buttonCollector.stop(null);
+                                await SendConfirmation(i, request, 'Are you sure you want to delete this request?', DeleteRequest);
+                                break;
+                            case 'banished':
+                                buttonCollector.stop(null);
+                                await SendConfirmation(i, request, `Are you sure you want to mark request \`${id}\` as **${FLAG_TYPES.banished}**?`, BanishRequest);
+                                break;
+                            case 'denied':
+                                buttonCollector.stop(null);
+                                await SendConfirmation(i, request, `Are you sure you want to mark request \`${id}\` as **${FLAG_TYPES.denied}**?`, DenyRequest);
+                                break;
+                            case 'approved':
+                            case 'complete':
+                            case 'inProgress':
+                                buttonCollector.stop(null);
+                                await UpdateRequestFlag(i, request, FLAG_TYPES[i.customId]);
+                                break;
+                            default: {
+                                let notImplEmbed = CreateEmbed('Not yet implemented!', COLORS.Basic);
+                
+                                await i.followUp({
+                                    embeds: [notImplEmbed],
+                                    flags: MessageFlags.Ephemeral
+                                }).catch(() => {});
+                                break;
                             }
                         }
-                        else {
-                            i.followUp({
-                                embeds: [CreateEmbed(INTERACT_APOLOGY, COLORS.Basic)],
-                                flags: MessageFlags.Ephemeral
-                            });
-                        }
-                    });
-                });
-        
-                buttonCollector.on('end', async (i, notification) => {
-                    await RemoveComponents(message, null);
-        
-                    if (notification && notification !== 'time') {
-                        let embed = CreateEmbed(notification, COLORS.Basic);
-        
-                        context.followUp({
-                            embeds: [embed]
-                        });
                     }
-                });
-            }
-        });
+                    else {
+                        await i.followUp({
+                            embeds: [CreateEmbed(INTERACT_APOLOGY, COLORS.Basic)],
+                            flags: MessageFlags.Ephemeral
+                        }).catch(() => {});
+                    }
+                }
+                catch (e) {
+                    ReportError(context, e);
+                }
+            });
+    
+            buttonCollector.on('end', async (collected, notification) => {
+                await RemoveComponents(message, null);
+    
+                if (notification && notification !== 'idle' && notification !== 'time') {
+                    let endEmbed = CreateEmbed(notification, COLORS.Basic);
+    
+                    await context.followUp({
+                        embeds: [endEmbed]
+                    }).catch(() => {});
+                }
+            });
+        }
     }
     catch (e) {
         ReportError(context, e);
@@ -679,7 +703,7 @@ const SubmitRequest = async function(context, requestEntity) {
     try {
         let id = await RequestDao.StoreRequestEntity(requestEntity);
 
-        MessageModerators(context, `<@${requestEntity.UserId}> has submitted a new ${requestEntity.Type} request! The ID is \`${id.substring(24)}\`.`);
+        await MessageModerators(context, `<@${requestEntity.UserId}> has submitted a new ${requestEntity.Type} request! The ID is \`${FormatRequestShortId(id)}\`.`);
         
         return id;
     }

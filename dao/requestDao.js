@@ -64,9 +64,8 @@ class RequestDao {
     static async StoreRequestEntity(requestEntity) {
         const collection = await GetMongoCollection(MONGO_DATABASE, RequestEntity.COLLECTION);
         const id = randomUUID();
-        const { '@metadata': _meta, id: _legacyId, ...fields } = requestEntity;
 
-        await collection.insertOne({ _id: id, ...fields });
+        await collection.insertOne({ _id: id, ...requestEntity });
 
         console.log(`Stored request '${id}' into the database!`);
 

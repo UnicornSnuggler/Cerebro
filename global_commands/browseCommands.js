@@ -5,7 +5,7 @@ const { PackDao } = require('../dao/packDao');
 const { SetDao } = require('../dao/setDao');
 const { Imbibe } = require('../utilities/cardHelper');
 const { LogCommand, LogCollectionResult } = require('../utilities/logHelper');
-const { SendContentAsEmbed, Authorized, UpdateInteractionWithLoading, BuildSelectionPrompt, PromptSelection } = require('../utilities/messageHelper');
+const { CreateEmbed, SendContentAsEmbed, Authorized, UpdateInteractionWithLoading, BuildSelectionPrompt, PromptSelection } = require('../utilities/messageHelper');
 const { DEFAULT_ART_TOGGLE } = require('../constants');
 const { ReportError } = require('../utilities/errorHelper');
 
@@ -20,7 +20,7 @@ const SelectBox = async function(context, collectionEntities, type) {
 
         for (let collectionEntity of items) {
             let author = AuthorDao.AUTHORS.find(x => x.Id === collectionEntity.AuthorId);
-            let description = `${collectionEntity.Type}${!collectionEntity.Official ? ` by ${author.Name}` : ''}`;
+            let description = `${collectionEntity.Type}${!collectionEntity.Official && author ? ` by ${author.Name}` : ''}`;
 
             selector.addOptions([{
                 label: collectionEntity.Name,
@@ -53,6 +53,21 @@ const QueueCollectionResult = async function(context, collectionEntity, type, me
 
         type = type.charAt(0).toUpperCase() + type.slice(1);
         let collection = await CardDao.RetrieveByCollection(collectionEntity, type);
+
+        if (!collection || collection.cards.length === 0) {
+            const noResults = 'No cards were found in the given collection...';
+            if (message) {
+                await message.edit({
+                    allowedMentions: { repliedUser: false },
+                    components: [],
+                    embeds: [CreateEmbed(noResults)]
+                });
+            }
+            else {
+                await SendContentAsEmbed(context, noResults);
+            }
+            return;
+        }
 
         let card = collection.cards[0];
         let currentArtStyle = 0;
